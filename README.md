@@ -168,6 +168,59 @@ public class MetricScheduler implements ApplicationListener<ApplicationReadyEven
 }
 ```
 
+** Jackson Implementation**
+
+```java
+package com.github.dgavrikov.examples.config;
+
+import com.fasterxml.jackson.annotation.JsonAutoDetect;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.PropertyAccessor;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.github.dgavrikov.core.encoding.OffsetDateTimeDeserializer;
+import io.github.dgavrikov.core.encoding.OffsetDateTimeSerializer;
+import org.springframework.context.annotation.Configuration;
+
+import java.time.OffsetDateTime;
+
+@Configuration
+public class JsonConfig {
+   public ObjectMapper objectMapper() {
+      var builder = JsonMapper.builder()
+              .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+              .configure(MapperFeature.DEFAULT_VIEW_INCLUSION, true)
+              .configure(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS, false)
+              .defaultPropertyInclusion(
+                      JsonInclude.Value.construct(JsonInclude.Include.NON_NULL, JsonInclude.Include.USE_DEFAULTS)
+              );
+
+      //Add time module
+      var timeModule = new JavaTimeModule()
+              .addSerializer(OffsetDateTime.class, new OffsetDateTimeSerializer())
+              .addDeserializer(OffsetDateTime.class, new OffsetDateTimeDeserializer());
+      builder.addModule(timeModule);
+
+      // Add sanitize
+      var sanitize = new SimpleModule()
+              .addSerializer(String.class, new NullCharSanitizingStringSerializer())
+              .addKeySerializer(String.class, new NullCharSanitizingStringSerializer.KeySerializer())
+              .addDeserializer(String.class, new NullCharSanitizingStringDeserializer());
+      builder.addModule(sanitize);
+
+      return builder
+              .visibility(PropertyAccessor.FIELD, JsonAutoDetect.Visibility.ANY)
+              .build();
+   }
+}
+
+```
+
 ---
 
 ## 2. core-correlation
