@@ -31,23 +31,10 @@ import java.util.stream.Collectors;
 public class InboxPlatformCoordinator {
     private final static InboxMetricServices METRIC_SERVICE = InboxMetricServices.COORDINATOR;
 
-    /**
-     * Internal streaming buffer utilizing wildcards to handle heterogeneous domain payloads.
-     */
-    private final BlockingQueue<InboxEvent<?>> inboxMemoryQueue;
-
-    /**
-     * Localized system component map binding string event tags to individual infrastructure processing plugins.
-     */
+    private final InboxPoolRegistry poolRegistry;
     private final Map<String, InboxPayloadPlugin<?>> pluginRegistry;
-
-    /**
-     * Primary database data access engine wrapper hook.
-     */
     private final InboxRepository inboxRepository;
-
     private final InboxMetricService inboxMetricService;
-
     private final TraceMicrometer traceMicrometer;
 
     /**
@@ -55,15 +42,17 @@ public class InboxPlatformCoordinator {
      * isolated internal extension plugin taxonomy dictionary map.
      */
     public InboxPlatformCoordinator(
-            BlockingQueue<InboxEvent<?>> inboxMemoryQueue,
+            InboxPoolRegistry poolRegistry,
             Collection<InboxPayloadPlugin<?>> inboxPayloadPlugins,
             InboxRepository inboxRepository,
             InboxMetricService inboxMetricService,
             TraceMicrometer traceMicrometer
     ) {
-        this.inboxMemoryQueue = inboxMemoryQueue;
+        this.poolRegistry = poolRegistry;
         this.inboxRepository = inboxRepository;
         this.inboxMetricService = inboxMetricService;
+        this.traceMicrometer = traceMicrometer;
+
         this.pluginRegistry = CollectionUtils.isEmpty(inboxPayloadPlugins)
                 ? Map.of()
                 : inboxPayloadPlugins.stream()
@@ -72,7 +61,16 @@ public class InboxPlatformCoordinator {
                         plugin -> plugin,
                         (existing, replacement) -> existing
                 ));
-        this.traceMicrometer = traceMicrometer;
+
+        inboxPayloadPlugins.forEach(plugin -> {
+            String requestedPool = plugin.getPoolName();
+            InboxPoolRegistry.PoolContext resolvedCtx = poolRegistry.getPoolContext(requestedPool);
+            if (requestedPool != null && !requestedPool.isBlank()
+                    && !resolvedCtx.name().equalsIgnoreCase(requestedPool.trim())) {
+                log.warn("Plugin [{}] requested unconfigured pool [{}]. Events will be routed to [{}].",
+                        plugin.getSupportedType().asString(), requestedPool, resolvedCtx.name());
+            }
+        });
     }
 
     /**
@@ -102,7 +100,7 @@ public class InboxPlatformCoordinator {
                     .lowCardinalityKeyValue("inbox.event.type", eventTypeName)
                     .highCardinalityKeyValue("inbox.message.id", messageId);
 
-            // 1. Resolve the matching extension handler component out of the localized registry map
+            // 1. Resolve matching plugin
             InboxPayloadPlugin<?> plugin = pluginRegistry.get(eventTypeName);
             if (plugin == null) {
                 log.error("No registered core-inbox plugin found for event type: [{}]. Dropping message.", eventTypeName);
@@ -110,7 +108,7 @@ public class InboxPlatformCoordinator {
                 return false;
             }
 
-            // 2. Perform early boundary validation to trap and isolate corrupt payload strings before touching the database
+            // 2. Early boundary validation against poison pills
             Optional<?> domainContextOpt = plugin.validate(rawPayload);
             if (domainContextOpt.isEmpty()) {
                 log.error("Poison pill detected for messageId: [{}], type: [{}]. Message dropped before DB persist.",
@@ -119,17 +117,21 @@ public class InboxPlatformCoordinator {
                 return false;
             }
 
-            // 3. Assemble the immutable type-safe container record carrying the pre-warmed domain object
+            // 3. Resolve target pool context (falls back to DEFAULT if unconfigured)
+            InboxPoolRegistry.PoolContext poolContext = poolRegistry.getPoolContext(plugin.getPoolName());
+
+            // 4. Assemble immutable container with resolved poolName
             InboxEvent<?> inboxEvent = InboxEvent.builder()
                     .messageId(messageId)
+                    .poolName(poolContext.name())
                     .eventType(plugin.getSupportedType())
                     .payload(rawPayload)
-                    .domainContext(domainContextOpt.get()) // POJO готов для in-memory буфера
+                    .domainContext(domainContextOpt.get())
                     .headers(headers != null ? headers : Map.of())
                     .traceInfo(traceScope.traceInfo())
                     .build();
 
-            // 4. Force atomic persistence into the storage engine utilizing native constraints as the primary deduplication mechanism
+            // 5. Persist into DB for atomic deduplication
             boolean isInserted = inboxRepository.save(inboxEvent);
             if (!isInserted) {
                 log.debug("Duplicate message detected and skipped at DB primary-key layer: {}", messageId);
@@ -137,17 +139,16 @@ public class InboxPlatformCoordinator {
                 return false;
             }
 
-            // 5. Synchronize memory state transformations strictly against current active Spring TX transaction boundaries
+            // 6. Push to the isolated pool queue after TX commit
             if (TransactionSynchronizationManager.isSynchronizationActive()) {
                 TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                     @Override
                     public void afterCommit() {
-                        offerToMemoryQueue(inboxEvent);
+                        offerToMemoryQueue(poolContext, inboxEvent);
                     }
                 });
             } else {
-                // Safe fallback path for auto-commit non-transactional transport endpoints
-                offerToMemoryQueue(inboxEvent);
+                offerToMemoryQueue(poolContext, inboxEvent);
             }
 
             return true;
@@ -158,12 +159,11 @@ public class InboxPlatformCoordinator {
      * Places the verified message event record directly inside the streaming low-latency pipeline storage array.
      * Implements implicit reactive backpressure behavior by maintaining data inside PostgreSQL should memory allocations hit limits.
      */
-    private void offerToMemoryQueue(InboxEvent<?> event) {
-        boolean queued = inboxMemoryQueue.offer(event);
+    private void offerToMemoryQueue(InboxPoolRegistry.PoolContext poolContext, InboxEvent<?> event) {
+        boolean queued = poolContext.queue().offer(event);
         if (!queued) {
-            // Buffer capacity bound reached. Row is abandoned in memory but remains committed as 'PROCESSING' inside the DB.
-            // The distributed background recovery engine will safely sweep, unlock, and process it during a later cycle.
-            log.warn("Inbox In-Memory buffer is FULL. Event {} left in DB for async Recovery Engine sweep.", event.messageId());
+            log.warn("Inbox In-Memory buffer for pool [{}] is FULL. Event {} left in DB for async Recovery Engine sweep.",
+                    poolContext.name(), event.messageId());
             inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.MEMORY_QUEUE_IS_FULL);
         }
     }

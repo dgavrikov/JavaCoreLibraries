@@ -19,6 +19,8 @@ public record InboxEvent<T>(
          */
         String messageId,
 
+        String poolName,
+
         /** Metadata descriptor type determining which plugin routes and processes this event. */
         InboxEventType eventType,
 

@@ -515,12 +515,10 @@ Provides a robust, isolated, and high-performance implementation of the **Transa
 
 ### Key Features
 
-1. **Time-Series PostgreSQL Partitioning:** Eliminates B-Tree index bloat and vacuum degradation under relentless write load. Inbound events are routed into native daily tables (`PARTITION BY RANGE (created_at)`), making historical log purging entirely free for CPU and disk I/O via instant `DROP TABLE` routines.
-2. **Zero-DB-Read & Single-Facade Ingestion:** Inbound wire data is parsed, validated against business schemas, and written directly in a `PROCESSING` state. The single platform facade `InboxPlatformCoordinator` handles deduplication natively via compound primary keys `(message_id, created_at)` without any intermediate database lookups on the happy path.
-3. **Poison Pill Isolation Boundary:** Intercepts corrupt or malformed message strings at the edge via the strict `validate()` plugin contract. Invalid events are isolated before hitting the database, preventing recovery threads from spinning infinitely and degrading system performance.
-4. **Lock-Free Rate Limiting:** High-throughput inbound throttling mapped per processing group. Implemented via atomic clocks (`AtomicLong`) and native-compliant thread parking (`LockSupport.parkNanos`). Scales efficiently across millions of virtual threads handling domain business logic without blocking core carrier operating system threads.
-5. **Explicit Thread Separation:** Distinct execution pools (`TaskScheduler`) decouple low-latency in-memory buffer draining from heavy background DDL maintenance loops (daily partition preallocation and table drops).
-6. **Split-Batching Status Update:** Minimizes network round-trips to PostgreSQL. Successful virtual thread executions and backoff retry transitions are collated and flushed in single aggregate `WHERE message_id IN (:ids)` batch queries.
+1. **Bulkhead Pool Isolation:** Isolated in-memory queues, independent worker loops, and partitioned database recovery sweeps keyed by named pools (shielding critical transactional flows from "noisy neighbors" with automatic fallback to the `DEFAULT` pool).
+2. **Explicit Thread Separation:** Distinct execution pools (`TaskScheduler`) are registered for the low-latency critical path (in-memory queue draining and processing) and heavy background database tasks (`Recovery`/`Purge`). Database maintenance routines will never block inbound message ingestion.
+3. **Backpressure Guard:** Automated database and connection pool (`HikariCP`) protection per pool. If a specific pool's in-memory queue utilization exceeds 50%, the background recovery worker (`Recovery Engine`) yields execution cycles for that pool, completely eliminating parasitic `FOR UPDATE SKIP LOCKED` database overhead during load spikes.
+4. **Split-Batching Update & Zero DB Read:** Complete elimination of database reads on the happy path by writing events directly in the `PROCESSING` state. To minimize network round-trips, successful execution statuses are updated via a single batch `WHERE message_id IN (:ids)` query, reducing network and disk I/O strain up to 50x.
 
 ## Quick Start
 
@@ -537,24 +535,4 @@ Provides a robust, isolated, and high-performance implementation of the **Transa
    databaseChangeLog:
      - include:
          file: classpath:/db/changelog/core-inbox/db.changelog-inbox-1.0.yml
-   ```
-4. Fine-tune processing boundaries, partition preallocation depth, and virtual thread constraints within your `application.yml` if necessary:
-   ```yaml
-   io:
-     github:
-       dgavrikov:
-         core:
-           inbox:
-             in-memory-queue:
-               capacity: \${INBOX_IN_MEMORY_QUEUE_CAPACITY:10000}
-             worker-props:
-               scan-memory-queue-interval-delay-ms: \${INBOX_WORKER_SCAN_INTERVAL_MS:25}
-               batch-size: \${INBOX_WORKER_BATCH_SIZE:50}
-             recovery-props:
-               recovery-interval-delay-ms: \${INBOX_RECOVERY_INTERVAL_DELAY_MS:60000}
-               batch-size: \${INBOX_RECOVERY_BATCH_SIZE:100}
-               time-depth-sec: \${INBOX_RECOVERY_TIME_DEPTH_SEC:30}
-             cleanup-props:
-               cron-expression: "\${INBOX_CLEANUP_CRON_EXPRESSION:0 0 0 * * *}"
-               depth-in-hour: \${INBOX_CLEANUP_DEPTH_IN_HOUR:72} # Evaluated dynamically into drop days
    ```

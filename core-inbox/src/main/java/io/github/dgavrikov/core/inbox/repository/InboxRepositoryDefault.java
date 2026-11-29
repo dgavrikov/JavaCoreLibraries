@@ -45,8 +45,8 @@ public class InboxRepositoryDefault implements InboxRepository {
      */
     @Language("SQL")
     private static final String SQL_INSERT = """
-            INSERT INTO inbox_events (message_id, event_type, payload, headers, status, trace_info)
-                VALUES (:messageId, :eventType, :payload, :headers, 'PROCESSING', :trace_info)
+            INSERT INTO inbox_events (message_id, pool_name, event_type, payload, headers, status, trace_info)
+                VALUES (:messageId, :poolName, :eventType, :payload, :headers, 'PROCESSING', :trace_info)
                 ON CONFLICT (message_id) DO NOTHING;
             """;
 
@@ -62,13 +62,13 @@ public class InboxRepositoryDefault implements InboxRepository {
             WHERE message_id IN (
                 SELECT message_id FROM (
                     SELECT message_id, next_execution_at FROM inbox_events
-                    WHERE status = 'PROCESSING' AND updated_at <= :timeBoundary
+                    WHERE pool_name = :poolName AND status = 'PROCESSING' AND updated_at <= :timeBoundary
                 ) h
                 ORDER BY next_execution_at ASC
                 FOR UPDATE SKIP LOCKED
                 LIMIT :batchSize
             )
-            RETURNING message_id, event_type, payload, headers, trace_info;
+            RETURNING message_id, pool_name, event_type, payload, headers, trace_info;
             """;
 
     /**
@@ -83,13 +83,13 @@ public class InboxRepositoryDefault implements InboxRepository {
             WHERE message_id IN (
                 SELECT message_id FROM (
                     SELECT message_id, next_execution_at FROM inbox_events
-                    WHERE status = 'FAILED' AND next_execution_at <= NOW()
+                    WHERE pool_name = :poolName AND status = 'FAILED' AND next_execution_at <= NOW()
                 ) h
                 ORDER BY next_execution_at ASC
                 FOR UPDATE SKIP LOCKED
                 LIMIT :batchSize
             )
-            RETURNING message_id, event_type, payload, headers, trace_info;
+            RETURNING message_id, pool_name, event_type, payload, headers, trace_info;
             """;
 
 
@@ -156,6 +156,7 @@ public class InboxRepositoryDefault implements InboxRepository {
 
             SqlParameterSource params = new MapSqlParameterSource()
                     .addValue("messageId", event.messageId())
+                    .addValue("poolName", event.poolName())
                     .addValue("eventType", event.eventType().asString())
                     .addValue("payload", event.payload(), Types.OTHER)
                     .addValue("headers", jsonHeaders, Types.OTHER)
@@ -178,8 +179,11 @@ public class InboxRepositoryDefault implements InboxRepository {
      * This sequence bypasses row-locking union traps in PostgreSQL while ensuring total partial index utilization.
      */
     @Override
-    public List<InboxEvent<?>> fetchBatchForRecovery(OffsetDateTime timeBoundary, int batchSize) {
+    public List<InboxEvent<?>> fetchBatchForRecovery(String poolName,
+                                                     OffsetDateTime timeBoundary,
+                                                     int batchSize) {
         SqlParameterSource processingParams = new MapSqlParameterSource()
+                .addValue("poolName", poolName)
                 .addValue("timeBoundary", timeBoundary)
                 .addValue("batchSize", batchSize);
 
@@ -190,6 +194,7 @@ public class InboxRepositoryDefault implements InboxRepository {
             return processedResult;
 
         SqlParameterSource failedParams = new MapSqlParameterSource()
+                .addValue("poolName", poolName)
                 .addValue("batchSize", remainingSize);
 
         List<InboxEvent<?>>  failedResult = jdbcTemplate.query(SQL_FETCH_RECOVERY_FAILED, failedParams, this::mapRowToEvent);
@@ -247,6 +252,7 @@ public class InboxRepositoryDefault implements InboxRepository {
         try {
             return InboxEvent.builder()
                     .messageId(rs.getString("message_id"))
+                    .poolName("pool_name")
                     .eventType(eventType)
                     .payload(rs.getString("payload"))
                     .domainContext(null)

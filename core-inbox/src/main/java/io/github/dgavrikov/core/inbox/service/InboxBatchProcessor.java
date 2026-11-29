@@ -6,7 +6,6 @@ import io.github.dgavrikov.core.inbox.metric.InboxMetricServices;
 import io.github.dgavrikov.core.inbox.model.InboxEvent;
 import io.github.dgavrikov.core.inbox.model.InboxPayloadPlugin;
 import io.github.dgavrikov.core.inbox.model.InboxStatus;
-import io.github.dgavrikov.core.inbox.properties.InboxProperties;
 import io.github.dgavrikov.core.inbox.repository.InboxRepository;
 import io.github.dgavrikov.core.service.VirtualThreadRateLimiter;
 import io.github.dgavrikov.core.service.tracing.TraceMicrometer;
@@ -18,6 +17,7 @@ import org.springframework.context.ApplicationListener;
 import org.springframework.scheduling.TaskScheduler;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Collectors;
@@ -33,43 +33,13 @@ public class InboxBatchProcessor implements ApplicationListener<ApplicationReady
     private static final String SPAN_INBOX_PROCESS = "inbox.event.process";
 
 
-    /**
-     * Heterogeneous in-memory buffer queue utilizing wildcards to transport diverse domain context objects.
-     */
-    private final BlockingQueue<InboxEvent<?>> inboxMemoryQueue;
-
-    /**
-     * Localized system plugin catalog mapping explicit string event descriptors to single extension components.
-     */
+    private final InboxPoolRegistry poolRegistry;
     private final Map<String, InboxPayloadPlugin<?>> pluginRegistry;
-
-    /**
-     * High-performance thread-safe storage pooling isolated rate-limiting instances mapped by routing group identifiers.
-     */
     private final ConcurrentMap<String, VirtualThreadRateLimiter> limiters = new ConcurrentHashMap<>();
-
-    /**
-     * Localized type-safe immutable startup property settings metadata record.
-     */
-    private final InboxProperties properties;
-
-    /**
-     * Base transactional infrastructure data access interface handler.
-     */
     private final InboxRepository repository;
-
-    /**
-     * Scalable thread-per-task non-blocking executor engine backed natively by JVM carrier streams.
-     */
     private final ExecutorService virtualThreadExecutor;
-
-    /**
-     * High-speed platform scheduling driver instance handling loop cycle heartbeats.
-     */
     private final TaskScheduler taskScheduler;
-
     private final InboxMetricService inboxMetricService;
-
     private final TraceMicrometer traceMicrometer;
 
     /**
@@ -78,16 +48,14 @@ public class InboxBatchProcessor implements ApplicationListener<ApplicationReady
      */
     public InboxBatchProcessor(
             TaskScheduler taskScheduler,
-            BlockingQueue<InboxEvent<?>> inboxMemoryQueue,
+            InboxPoolRegistry poolRegistry,
             Collection<InboxPayloadPlugin<?>> plugins,
-            InboxProperties properties,
             InboxRepository repository,
             InboxMetricService inboxMetricService,
             TraceMicrometer traceMicrometer
     ) {
         this.taskScheduler = taskScheduler;
-        this.inboxMemoryQueue = inboxMemoryQueue;
-        this.properties = properties;
+        this.poolRegistry = poolRegistry;
         this.repository = repository;
         this.inboxMetricService = inboxMetricService;
         this.traceMicrometer = traceMicrometer;
@@ -115,8 +83,17 @@ public class InboxBatchProcessor implements ApplicationListener<ApplicationReady
      */
     @Override
     public void onApplicationEvent(@NotNull ApplicationReadyEvent event) {
-        taskScheduler.scheduleWithFixedDelay(this::processLoop,
-                Duration.ofMillis(properties.workerProps().scanMemoryQueueIntervalDelayMs()));
+        for (String poolName : poolRegistry.getAllPoolNames()) {
+            InboxPoolRegistry.PoolContext poolContext = poolRegistry.getPoolContext(poolName);
+            var props = poolContext.props();
+
+            Instant startTime = Instant.now().plusMillis(props.initialDelayMs());
+            Duration delay = Duration.ofMillis(props.scanIntervalDelayMs());
+
+            taskScheduler.scheduleWithFixedDelay(() -> processLoop(poolContext), startTime, delay);
+            log.info("Started inbox worker loop for pool [{}] (batchSize={}, scanIntervalMs={}, capacity={})",
+                    poolName, props.batchSize(), props.scanIntervalDelayMs(), props.queueCapacity());
+        }
     }
 
     /**
@@ -124,27 +101,24 @@ public class InboxBatchProcessor implements ApplicationListener<ApplicationReady
      * Collates distributed processing feedback profiles and passes them to the persistence layer
      * in a single batch query context, slashing network round-trips.
      */
-    private void processLoop() {
-        int batchSize = properties.workerProps().batchSize();
+    private void processLoop(InboxPoolRegistry.PoolContext poolContext) {
+        int batchSize = poolContext.props().batchSize();
         List<InboxEvent<?>> batch = new ArrayList<>(batchSize);
-        inboxMemoryQueue.drainTo(batch, batchSize);
+        poolContext.queue().drainTo(batch, batchSize);
 
         if (batch.isEmpty()) return;
 
-        log.debug("Drained batch of {} events from inbox memory queue for async processing.", batch.size());
+        log.debug("Pool [{}]: drained batch of {} events from memory queue for async processing.",
+                poolContext.name(), batch.size());
 
-        List<CompletableFuture<ExecutionResult>> futures = new ArrayList<>();
+        List<CompletableFuture<ExecutionResult>> futures = new ArrayList<>(batch.size());
 
         for (InboxEvent<?> event : batch) {
             futures.add(CompletableFuture.supplyAsync(() -> executeSingleEvent(event), virtualThreadExecutor));
         }
 
-        // Aggregate execution barriers across active Virtual Threads without pinning underlying carrier workers
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
 
-        log.debug("All virtual thread tasks completed for current batch of {} events.", batch.size());
-
-        // Separate and aggregate multi-state profiles to optimize batch storage modifications
         List<String> processedIds = new ArrayList<>();
         Map<String, List<String>> failedGroupWithReason = new HashMap<>();
 
@@ -157,18 +131,15 @@ public class InboxBatchProcessor implements ApplicationListener<ApplicationReady
             }
         }
 
-        // Commit state changes via an optimized split-batch configuration
         if (!processedIds.isEmpty()) {
-            log.debug("Flushing batch of {} successfully processed events to database (Status: PROCESSED).", processedIds.size());
+            log.debug("Pool [{}]: flushing batch of {} processed events to DB.", poolContext.name(), processedIds.size());
             repository.changeStatusInBatch(processedIds, InboxStatus.PROCESSED, null);
         }
         failedGroupWithReason.forEach((reason, ids) -> {
-                    log.debug("Flushing batch of {} failed events to database (Status: FAILED). Reason snippet: [{}]",
-                            ids.size(), reason != null && reason.length() > 60 ? reason.substring(0, 60) + "..." : reason);
-
-                    repository.changeStatusInBatch(ids, InboxStatus.FAILED, reason);
-                }
-        );
+            log.debug("Pool [{}]: flushing batch of {} failed events to DB. Reason snippet: [{}]",
+                    poolContext.name(), ids.size(), reason != null && reason.length() > 60 ? reason.substring(0, 60) + "..." : reason);
+            repository.changeStatusInBatch(ids, InboxStatus.FAILED, reason);
+        });
     }
 
     /**
@@ -181,6 +152,7 @@ public class InboxBatchProcessor implements ApplicationListener<ApplicationReady
     private ExecutionResult executeSingleEvent(InboxEvent<?> event) {
         try (var traceScope = traceMicrometer.openScope(SPAN_INBOX_PROCESS, event.traceInfo())) {
             traceScope.observation()
+                    .lowCardinalityKeyValue("inbox.pool", event.poolName() != null ? event.poolName() : InboxPoolRegistry.DEFAULT_POOL)
                     .lowCardinalityKeyValue("inbox.event.type", event.eventType().name())
                     .highCardinalityKeyValue("inbox.message.id", event.messageId());
 
@@ -196,17 +168,16 @@ public class InboxBatchProcessor implements ApplicationListener<ApplicationReady
             }
 
             try {
-                // Happy path: Domain context is pre-loaded on the edge to minimize GC pressure and bypass repetitive Jackson overhead
                 executePlugin(plugin, event);
                 return new ExecutionResult(event.messageId(), true, null);
             } catch (Exception e) {
                 traceScope.observation().error(e);
-                log.error("Error executing business logic for inbox event: {}", event.messageId(), e);
+                log.error("Error executing business logic for inbox event: {} in pool: {}",
+                        event.messageId(), event.poolName(), e);
                 inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.EVENT_PROCESSING_FAILED);
                 return new ExecutionResult(event.messageId(), false, e.getMessage());
             }
         }
-
     }
 
     /**
@@ -215,7 +186,6 @@ public class InboxBatchProcessor implements ApplicationListener<ApplicationReady
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void executePlugin(InboxPayloadPlugin plugin, InboxEvent<?> event) throws Exception {
-        // Безопасно передаем доменный контекст, распакованный на этапе валидации
         plugin.process(event);
     }
 

@@ -1,21 +1,41 @@
 databaseChangeLog:
-  - changeSet:
-      id: core-inbox-init-script
-      author: d.gavrikov
-      comment: Create unified system table for Transactional Outbox with high-load indexes
-      changes:
-        - sqlFile:
-            dbms: postgresql
-            relativeToChangelogFile: true
-            path: "scripts/postgresql/inbox-init-v1.sql"
-            endDelimiter: ";"
-            splitStatements: true
-            stripComments: false
-      rollback:
-        - sqlFile:
-            dbms: postgresql
-            relativeToChangelogFile: true
-            path: "scripts/postgresql/inbox-init-v1-rollback.sql"
-            endDelimiter: ";"
-            splitStatements: true
-            stripComments: false
+    - changeSet:
+        id: core-inbox-init-script
+        author: d.gavrikov
+        comment: Create unified system table for Transactional Outbox with high-load indexes
+        changes:
+            - sqlFile:
+                dbms: postgresql
+                relativeToChangelogFile: true
+                path: "scripts/postgresql/inbox-init-v1.sql"
+                endDelimiter: ";"
+                splitStatements: true
+                stripComments: false
+        rollback:
+            - sqlFile:
+                dbms: postgresql
+                relativeToChangelogFile: true
+                path: "scripts/postgresql/inbox-init-v1-rollback.sql"
+                endDelimiter: ";"
+                splitStatements: true
+                stripComments: false
+    - changeSet:
+          id: core-inbox-add-pool-v1.1
+          author: d.gavrikov
+          comment: Add pool_name column and rebuild partial recovery indexes for isolated pool processing
+          changes:
+              - sqlFile:
+                    dbms: postgresql
+                    relativeToChangelogFile: true
+                    path: "scripts/postgresql/v.1.1-inbox-add-pool.sql"
+                    endDelimiter: ";"
+                    splitStatements: true
+                    stripComments: false
+          rollback:
+              - sqlFile:
+                    dbms: postgresql
+                    relativeToChangelogFile: true
+                    path: "scripts/postgresql/v.1.1-inbox-add-pool-rollback.sql"
+                    endDelimiter: ";"
+                    splitStatements: true
+                    stripComments: false

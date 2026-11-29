@@ -31,7 +31,7 @@ public interface InboxRepository {
      * @param batchSize    The maximum allowed allocation limit block size returned in a single round-trip.
      * @return A list containing pre-mapped wildcard events safely locked and updated via FOR UPDATE SKIP LOCKED.
      */
-    List<InboxEvent<?>> fetchBatchForRecovery(OffsetDateTime timeBoundary, int batchSize);
+    List<InboxEvent<?>> fetchBatchForRecovery(String poolName, OffsetDateTime timeBoundary, int batchSize);
 
     /**
      * Executes localized atomic status batch updates across a list of target primary keys.
