@@ -69,7 +69,7 @@ public class InboxAutoConfiguration {
     }
 
     @Bean
-    public InboxMetricService inboxMetricService(MeterRegistry meterRegistry) {
+    public InboxMetricService inboxMetricService (MeterRegistry meterRegistry) {
         return new InboxMetricService(meterRegistry);
     }
 

@@ -20,14 +20,14 @@ databaseChangeLog:
                 splitStatements: true
                 stripComments: false
     - changeSet:
-          id: core-inbox-add-pool-v1.1
+          id: core-inbox-include-event-type-v1.1
           author: d.gavrikov
-          comment: Add pool_name column and rebuild partial recovery indexes for isolated pool processing
+          comment: Include event_type in partial recovery indexes to support Index-Only Scan during pool filtering
           changes:
               - sqlFile:
                     dbms: postgresql
                     relativeToChangelogFile: true
-                    path: "scripts/postgresql/v.1.1-inbox-add-pool.sql"
+                    path: "scripts/postgresql/v.1.1-inbox-include-event-type.sql"
                     endDelimiter: ";"
                     splitStatements: true
                     stripComments: false
@@ -35,7 +35,7 @@ databaseChangeLog:
               - sqlFile:
                     dbms: postgresql
                     relativeToChangelogFile: true
-                    path: "scripts/postgresql/v.1.1-inbox-add-pool-rollback.sql"
+                    path: "scripts/postgresql/v.1.1-inbox-include-event-type-rollback.sql"
                     endDelimiter: ";"
                     splitStatements: true
                     stripComments: false

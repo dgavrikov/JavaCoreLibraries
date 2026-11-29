@@ -15,19 +15,19 @@ public class InboxMetricService {
             Map.of(
                     InboxMetricServices.PROCESSOR, List.of(
                             InboxMetricCounters.EVENT_PROCESSING_FAILED,
-                            InboxMetricCounters.PLUGIN_NOT_REGISTRY
+                            InboxMetricCounters.PLUGIN_NOT_REGISTERED
                     ),
                     InboxMetricServices.MAINTENANCE, List.of(
                             InboxMetricCounters.CLEANUP_ERROR,
                             InboxMetricCounters.MEMORY_QUEUE_HEAVILY_LOADED,
                             InboxMetricCounters.MEMORY_QUEUE_IS_FULL,
-                            InboxMetricCounters.PLUGIN_NOT_REGISTRY,
+                            InboxMetricCounters.PLUGIN_NOT_REGISTERED,
                             InboxMetricCounters.PAYLOAD_VALIDATION_ERROR
                     ),
                     InboxMetricServices.COORDINATOR, List.of(
                             InboxMetricCounters.MEMORY_QUEUE_IS_FULL,
-                            InboxMetricCounters.PLUGIN_NOT_REGISTRY,
-                            InboxMetricCounters.DUPLICATE_MESSAGE_DB_DATABASE,
+                            InboxMetricCounters.PLUGIN_NOT_REGISTERED,
+                            InboxMetricCounters.DUPLICATE_MESSAGE_IN_DATABASE,
                             InboxMetricCounters.PAYLOAD_VALIDATION_ERROR
                     )
             );

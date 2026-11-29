@@ -68,13 +68,14 @@ public class InboxBatchProcessor implements ApplicationListener<ApplicationReady
                         p -> p.getSupportedType().name(),
                         p -> p));
 
-        plugins.forEach(p -> {
-            if (p.getTpsLimit() > 0) {
-                limiters.computeIfAbsent(
-                        p.getRateLimitGroupId(),
-                        groupId -> new VirtualThreadRateLimiter(p.getTpsLimit()));
-            }
-        });
+        if (plugins != null && !plugins.isEmpty())
+            plugins.forEach(p -> {
+                if (p.getTpsLimit() > 0) {
+                    limiters.computeIfAbsent(
+                            p.getRateLimitGroupId(),
+                            groupId -> new VirtualThreadRateLimiter(p.getTpsLimit()));
+                }
+            });
     }
 
     /**
@@ -114,7 +115,7 @@ public class InboxBatchProcessor implements ApplicationListener<ApplicationReady
         List<CompletableFuture<ExecutionResult>> futures = new ArrayList<>(batch.size());
 
         for (InboxEvent<?> event : batch) {
-            futures.add(CompletableFuture.supplyAsync(() -> executeSingleEvent(event), virtualThreadExecutor));
+            futures.add(CompletableFuture.supplyAsync(() -> executeSingleEvent(poolContext.name(), event), virtualThreadExecutor));
         }
 
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
@@ -149,16 +150,16 @@ public class InboxBatchProcessor implements ApplicationListener<ApplicationReady
      * @param event The multi-type wildcard data record entry popped out of the streaming block.
      * @return An internal execution diagnostic tuple structure reporting completion status or failure logs.
      */
-    private ExecutionResult executeSingleEvent(InboxEvent<?> event) {
+    private ExecutionResult executeSingleEvent(String poolName, InboxEvent<?> event) {
         try (var traceScope = traceMicrometer.openScope(SPAN_INBOX_PROCESS, event.traceInfo())) {
             traceScope.observation()
-                    .lowCardinalityKeyValue("inbox.pool", event.poolName() != null ? event.poolName() : InboxPoolRegistry.DEFAULT_POOL)
+                    .lowCardinalityKeyValue("inbox.pool", poolName)
                     .lowCardinalityKeyValue("inbox.event.type", event.eventType().name())
                     .highCardinalityKeyValue("inbox.message.id", event.messageId());
 
             InboxPayloadPlugin<?> plugin = pluginRegistry.get(event.eventType().name());
             if (plugin == null) {
-                inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.PLUGIN_NOT_REGISTRY);
+                inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.PLUGIN_NOT_REGISTERED);
                 return new ExecutionResult(event.messageId(), false, "No plugin registered for type: " + event.eventType().asString());
             }
 
@@ -173,7 +174,7 @@ public class InboxBatchProcessor implements ApplicationListener<ApplicationReady
             } catch (Exception e) {
                 traceScope.observation().error(e);
                 log.error("Error executing business logic for inbox event: {} in pool: {}",
-                        event.messageId(), event.poolName(), e);
+                        event.messageId(), poolName, e);
                 inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.EVENT_PROCESSING_FAILED);
                 return new ExecutionResult(event.messageId(), false, e.getMessage());
             }

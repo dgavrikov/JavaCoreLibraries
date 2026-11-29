@@ -18,7 +18,6 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.BlockingQueue;
 import java.util.stream.Collectors;
 
 /**
@@ -62,15 +61,16 @@ public class InboxPlatformCoordinator {
                         (existing, replacement) -> existing
                 ));
 
-        inboxPayloadPlugins.forEach(plugin -> {
-            String requestedPool = plugin.getPoolName();
-            InboxPoolRegistry.PoolContext resolvedCtx = poolRegistry.getPoolContext(requestedPool);
-            if (requestedPool != null && !requestedPool.isBlank()
-                    && !resolvedCtx.name().equalsIgnoreCase(requestedPool.trim())) {
-                log.warn("Plugin [{}] requested unconfigured pool [{}]. Events will be routed to [{}].",
-                        plugin.getSupportedType().asString(), requestedPool, resolvedCtx.name());
-            }
-        });
+        if (inboxPayloadPlugins != null && !inboxPayloadPlugins.isEmpty())
+            inboxPayloadPlugins.forEach(plugin -> {
+                String requestedPool = plugin.getPoolName();
+                InboxPoolRegistry.PoolContext resolvedCtx = poolRegistry.getPoolContext(requestedPool);
+                if (requestedPool != null && !requestedPool.isBlank()
+                        && !resolvedCtx.name().equalsIgnoreCase(requestedPool.trim())) {
+                    log.warn("Plugin [{}] requested unconfigured pool [{}]. Events will be routed to [{}].",
+                            plugin.getSupportedType().asString(), requestedPool, resolvedCtx.name());
+                }
+            });
     }
 
     /**
@@ -104,7 +104,7 @@ public class InboxPlatformCoordinator {
             InboxPayloadPlugin<?> plugin = pluginRegistry.get(eventTypeName);
             if (plugin == null) {
                 log.error("No registered core-inbox plugin found for event type: [{}]. Dropping message.", eventTypeName);
-                inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.PLUGIN_NOT_REGISTRY);
+                inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.PLUGIN_NOT_REGISTERED);
                 return false;
             }
 
@@ -118,12 +118,11 @@ public class InboxPlatformCoordinator {
             }
 
             // 3. Resolve target pool context (falls back to DEFAULT if unconfigured)
-            InboxPoolRegistry.PoolContext poolContext = poolRegistry.getPoolContext(plugin.getPoolName());
+            var poolContext = poolRegistry.getPoolContext(plugin.getPoolName());
 
             // 4. Assemble immutable container with resolved poolName
             InboxEvent<?> inboxEvent = InboxEvent.builder()
                     .messageId(messageId)
-                    .poolName(poolContext.name())
                     .eventType(plugin.getSupportedType())
                     .payload(rawPayload)
                     .domainContext(domainContextOpt.get())
@@ -135,7 +134,7 @@ public class InboxPlatformCoordinator {
             boolean isInserted = inboxRepository.save(inboxEvent);
             if (!isInserted) {
                 log.debug("Duplicate message detected and skipped at DB primary-key layer: {}", messageId);
-                inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.DUPLICATE_MESSAGE_DB_DATABASE);
+                inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.DUPLICATE_MESSAGE_IN_DATABASE);
                 return false;
             }
 

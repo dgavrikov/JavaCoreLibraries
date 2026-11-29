@@ -63,22 +63,6 @@ public class InboxPoolRegistry {
         return ctx != null ? ctx : defaultPoolContext;
     }
 
-    /**
-     * Retrieves the queue for the given pool name, falling back to DEFAULT_POOL.
-     */
-    @NotNull
-    public BlockingQueue<InboxEvent<?>> getQueue(@Nullable String poolName) {
-        return getPoolContext(poolName).queue();
-    }
-
-    /**
-     * Checks whether the specified pool has exceeded its 50% capacity backpressure threshold.
-     */
-    public boolean isQueueHeavilyLoaded(@Nullable String poolName) {
-        PoolContext ctx = getPoolContext(poolName);
-        return ctx.queue().size() > ctx.backpressureThreshold();
-    }
-
     @NotNull
     public Set<String> getAllPoolNames() {
         return pools.keySet();
@@ -97,5 +81,9 @@ public class InboxPoolRegistry {
             BlockingQueue<InboxEvent<?>> queue,
             InboxProperties.PoolProps props,
             int backpressureThreshold
-    ) {}
+    ) {
+        public boolean isHeavilyLoaded() {
+            return queue.size() > backpressureThreshold;
+        }
+    }
 }

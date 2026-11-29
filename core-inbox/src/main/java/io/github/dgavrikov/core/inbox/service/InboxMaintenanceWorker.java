@@ -35,6 +35,7 @@ public class InboxMaintenanceWorker implements ApplicationListener<ApplicationRe
 
     private final InboxPoolRegistry poolRegistry;
     private final Map<String, InboxPayloadPlugin<?>> pluginRegistry;
+    private final Map<String, List<String>> eventTypesByPool;
     private final InboxProperties inboxProperties;
     private final InboxRepository inboxRepository;
     private final TaskScheduler taskScheduler;
@@ -58,12 +59,25 @@ public class InboxMaintenanceWorker implements ApplicationListener<ApplicationRe
         this.taskScheduler = scheduler;
         this.inboxMetricService = inboxMetricService;
 
-        this.pluginRegistry = CollectionUtils.isEmpty(plugins)
-                ? Map.of()
-                : plugins.stream()
-                .collect(Collectors.toMap(
-                        p -> p.getSupportedType().name(),
-                        p -> p));
+        if (CollectionUtils.isEmpty(plugins)) {
+            this.pluginRegistry = Map.of();
+            this.eventTypesByPool = Map.of();
+        } else {
+            this.pluginRegistry = plugins.stream()
+                    .collect(Collectors.toMap(
+                            p -> p.getSupportedType().name(),
+                            p -> p,
+                            (existing, replacement) -> existing
+                    ));
+
+            Map<String, List<String>> grouped = new HashMap<>();
+            for (InboxPayloadPlugin<?> plugin : plugins) {
+                String resolvedPool = poolRegistry.getPoolContext(plugin.getPoolName()).name();
+                grouped.computeIfAbsent(resolvedPool, k -> new ArrayList<>())
+                        .add(plugin.getSupportedType().name());
+            }
+            this.eventTypesByPool = Collections.unmodifiableMap(grouped);
+        }
     }
 
     /**
@@ -79,29 +93,36 @@ public class InboxMaintenanceWorker implements ApplicationListener<ApplicationRe
         taskScheduler.schedule(this::runCleanup, new CronTrigger(inboxProperties.cleanupProps().cronExpression()));
     }
 
-    private void runRecovery() {
-        OffsetDateTime timeBoundary = OffsetDateTime.now()
-                .minusSeconds(inboxProperties.recoveryProps().timeDepthSec());
-        int batchSize = inboxProperties.recoveryProps().batchSize();
-
-        for (String poolName : poolRegistry.getAllPoolNames()) {
-            recoverPool(poolName, timeBoundary, batchSize);
-        }
-    }
-
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private void recoverPool(String poolName, OffsetDateTime timeBoundary, int batchSize) {
-        InboxPoolRegistry.PoolContext poolContext = poolRegistry.getPoolContext(poolName);
+    private void runRecovery() {
+        Set<String> allPools = poolRegistry.getAllPoolNames();
+        int heavilyLoadedCount = 0;
+        List<String> excludedEventTypes = new ArrayList<>();
 
-        if (poolContext.queue().size() > poolContext.backpressureThreshold()) {
-            log.debug("Recovery skipped for pool [{}]. Memory queue usage over 50%. Current size: {}",
-                    poolName, poolContext.queue().size());
+        for (String poolName : allPools) {
+            if (poolRegistry.getPoolContext(poolName).isHeavilyLoaded()) {
+                heavilyLoadedCount++;
+                List<String> poolTypes = eventTypesByPool.get(poolName);
+                if (poolTypes != null) {
+                    excludedEventTypes.addAll(poolTypes);
+                }
+            }
+        }
+
+        if (heavilyLoadedCount == allPools.size()) {
+            log.debug("Recovery skipped. All {} pool queues are heavily loaded (>50%).", allPools.size());
             inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.MEMORY_QUEUE_HEAVILY_LOADED);
             return;
         }
 
+        OffsetDateTime timeBoundary = OffsetDateTime.now()
+                .minusSeconds(inboxProperties.recoveryProps().timeDepthSec());
+
         List<InboxEvent<?>> rawRecoveredEvents = inboxRepository.fetchBatchForRecovery(
-                poolName, timeBoundary, batchSize);
+                timeBoundary,
+                inboxProperties.recoveryProps().batchSize(),
+                excludedEventTypes
+        );
 
         if (CollectionUtils.isEmpty(rawRecoveredEvents)) {
             return;
@@ -115,7 +136,7 @@ public class InboxMaintenanceWorker implements ApplicationListener<ApplicationRe
                 log.error("No plugin registered for type: {}. Event {} marked as failed.",
                         rawEvent.eventType().asString(), rawEvent.messageId());
                 poisonPillIds.add(rawEvent.messageId());
-                inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.PLUGIN_NOT_REGISTRY);
+                inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.PLUGIN_NOT_REGISTERED);
                 continue;
             }
 
@@ -129,7 +150,6 @@ public class InboxMaintenanceWorker implements ApplicationListener<ApplicationRe
 
             InboxEvent<?> enrichedEvent = InboxEvent.builder()
                     .messageId(rawEvent.messageId())
-                    .poolName(poolContext.name())
                     .eventType(rawEvent.eventType())
                     .payload(rawEvent.payload())
                     .domainContext(domainContextOpt.get())
@@ -137,12 +157,13 @@ public class InboxMaintenanceWorker implements ApplicationListener<ApplicationRe
                     .traceInfo(rawEvent.traceInfo())
                     .build();
 
-            boolean offered = poolContext.queue().offer(enrichedEvent);
+            InboxPoolRegistry.PoolContext targetPool = poolRegistry.getPoolContext(plugin.getPoolName());
+            boolean offered = targetPool.queue().offer(enrichedEvent);
             if (!offered) {
-                log.warn("Queue capacity limit reached during recovery for pool [{}]. Event {} and subsequent left in DB.",
-                        poolName, rawEvent.messageId());
+                // Не делаем break, чтобы остальные события батча для других свободных пулов спокойно разложились
+                log.warn("Queue capacity limit reached during recovery for pool [{}]. Event {} left in DB.",
+                        targetPool.name(), rawEvent.messageId());
                 inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.MEMORY_QUEUE_IS_FULL);
-                break;
             }
         }
 
