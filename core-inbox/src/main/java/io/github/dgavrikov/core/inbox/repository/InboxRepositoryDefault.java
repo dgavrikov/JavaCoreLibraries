@@ -84,7 +84,7 @@ public class InboxRepositoryDefault implements InboxRepository {
     @Language("SQL")
     private static final String SQL_FETCH_RECOVERY_FAILED = """
             UPDATE inbox_events
-            SET updated_at = NOW()
+            SET updated_at = NOW(), status = 'PROCESSING'
             WHERE message_id IN (
                 SELECT message_id FROM (
                     SELECT message_id, next_execution_at FROM inbox_events
@@ -100,7 +100,7 @@ public class InboxRepositoryDefault implements InboxRepository {
     @Language("SQL")
     private static final String SQL_FETCH_RECOVERY_FAILED_FILTERED = """
             UPDATE inbox_events
-            SET updated_at = NOW()
+            SET updated_at = NOW(), status = 'PROCESSING'
             WHERE message_id IN (
                 SELECT message_id FROM (
                     SELECT message_id, next_execution_at FROM inbox_events
