@@ -46,7 +46,7 @@ public abstract class AbstractKafkaProducerClient<K, V> implements KafkaProducer
             throws ProducerKafkaException {
         try {
             log.info("Sending message to system {}, topic: {}, key: {}", getSystemName(), topics, recordKey);
-            maskingLog.debug(log, List.of(MaskingMarker.MASKING_JSON_MARKER, MaskingMarker.MASKING_MARKER), header, "headers:");
+            maskingLog.debug(log, List.of(MaskingMarker.MASKING_HEADER), header, "headers:");
 
             var topicArray = topics.split(";");
             List<CompletableFuture<SendResult<K, V>>> futures = new ArrayList<>(topicArray.length);
@@ -98,7 +98,7 @@ public abstract class AbstractKafkaProducerClient<K, V> implements KafkaProducer
                                String topic,
                                K recordKey,
                                Map<String, String> headers) {
-        maskingLog.error(log, List.of(MaskingMarker.MASKING_JSON_MARKER, MaskingMarker.MASKING_MARKER), headers, "Headers: ");
+        maskingLog.error(log, List.of(MaskingMarker.MASKING_HEADER), headers, "Headers: ");
         log.error("Error sending message to topic {}, key: {}", topic, recordKey, e);
     }
 
