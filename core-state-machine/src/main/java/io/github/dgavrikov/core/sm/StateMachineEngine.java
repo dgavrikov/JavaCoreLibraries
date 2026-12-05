@@ -18,6 +18,7 @@ import java.util.Set;
 
 @Slf4j
 public class StateMachineEngine<ID, S extends SmState> {
+    private final static String UNKNOWN = "UNKNOWN";
     private final static int MAX_STATE_REVISITS_DEFAULT = 3;
     private final static Set<ExecutionSignal> CONTINUOUS_SIGNALS = Set.of(
             ExecutionSignal.SUCCESS, ExecutionSignal.SKIP
@@ -44,21 +45,6 @@ public class StateMachineEngine<ID, S extends SmState> {
                 : maxStateRevisits;
     }
 
-    @PostConstruct
-    private void init() {
-        registerCounters();
-    }
-
-    private void registerCounters() {
-        if (this.meterRegistry == null)
-            return;
-        for (var counter : SmMeterCounters.values()) {
-            Counter.builder(counter.counterName)
-                    .description(counter.description)
-                    .register(meterRegistry);
-        }
-    }
-
     @SuppressWarnings("unchecked")
     public <T extends ContextData<ID, S>> boolean execute(
             T contextData,
@@ -68,6 +54,7 @@ public class StateMachineEngine<ID, S extends SmState> {
 
         boolean hasError = false;
         StepDefinition<ID, S, T> step = null;
+        S currentState = contextData.getState();
 
         try (var traceScope = traceMicrometer.openScope(
                 "state_machine.execute",
@@ -86,7 +73,7 @@ public class StateMachineEngine<ID, S extends SmState> {
                 Map<S, Integer> stateVisits = new HashMap<>(16);
 
                 while (runToCompletion && contextData.getState() != null) {
-                    var currentState = contextData.getState();
+                    currentState = contextData.getState();
 
                     int visits = stateVisits.merge(currentState, 1, Integer::sum);
                     if (visits > maxStateRevisits) {
@@ -113,7 +100,7 @@ public class StateMachineEngine<ID, S extends SmState> {
                             log.info("Processing of request #{} has been launched. Status: {}, Event: {}",
                                     contextData.getId(), currentState, handlerName);
 
-                            if (step.notifyBefore())
+                            if (step.notifyBefore() && notifyService != null)
                                 ((SmNotifyService<ID, S, T>) notifyService).notifyBefore(contextData, registry.workflowName(), handlerName);
 
                             step.eventHandler().handle(runtimeCtx);
@@ -145,7 +132,7 @@ public class StateMachineEngine<ID, S extends SmState> {
                                 }
                             }
 
-                            if (step.notifyAfter())
+                            if (step.notifyAfter() && notifyService != null)
                                 ((SmNotifyService<ID, S, T>) notifyService).notifyAfter(
                                         contextData,
                                         registry.workflowName(),
@@ -162,7 +149,7 @@ public class StateMachineEngine<ID, S extends SmState> {
                             stepScope.observation().error(e);
                             log.error("Critical step failure of the State Machine for ID#{}. State: {}, Handler: {}",
                                     contextData.getId(), currentState, handlerName, e);
-                            handleCrash(contextData, registry.workflowName(), step, handlerName, e, storageAdapter);
+                            handleCrash(contextData, currentState, registry.workflowName(), step, handlerName, e, storageAdapter);
                             break;
                         }
                     }
@@ -171,7 +158,7 @@ public class StateMachineEngine<ID, S extends SmState> {
                 hasError = true;
                 traceScope.observation().error(e);
                 log.error("Critical engine failure of the State Machine for ID#{}", contextData.getId(), e);
-                handleCrash(contextData, registry.workflowName(), step, null, e, storageAdapter);
+                handleCrash(contextData, currentState, registry.workflowName(), step, null, e, storageAdapter);
             }
         }
 
@@ -181,25 +168,27 @@ public class StateMachineEngine<ID, S extends SmState> {
     private void incrementMeterCounter(@NotNull SmMeterCounters counter, String workflow, @Nullable S state) {
         if (this.meterRegistry == null) return;
 
-        meterRegistry.counter(
-                counter.counterName,
-                "workflow", workflow,
-                "state", state != null ? state.name() : "UNKNOWN"
-        ).increment();
+        Counter.builder(counter.counterName)
+                .description(counter.description)
+                .tag("workflow", workflow != null ? workflow : UNKNOWN)
+                .tags("state", state != null ? state.name() : UNKNOWN)
+                .register(meterRegistry)
+                .increment();
     }
 
     private <T extends ContextData<ID, S>> void handleCrash(
             T contextData,
+            S currentState,
             @NotNull String workflow,
             @Nullable StepDefinition<ID, S, T> step,
             @Nullable String handlerName,
             RuntimeException e,
             SmStorageAdapter<ID, S, T> storageAdapter
     ) {
-        incrementMeterCounter(SmMeterCounters.ENGINE_CRASH,workflow, contextData.getState());
+        incrementMeterCounter(SmMeterCounters.ENGINE_CRASH,workflow, currentState);
         S errorState = (step != null && step.getTransmission(ExecutionSignal.FAIL) != null)
                 ? step.getTransmission(ExecutionSignal.FAIL)
-                : contextData.getState();
+                : currentState;
 
         String errorMsg = Objects.requireNonNullElse(e.getLocalizedMessage(), e.getClass().getSimpleName());
         String reason = (handlerName != null)
