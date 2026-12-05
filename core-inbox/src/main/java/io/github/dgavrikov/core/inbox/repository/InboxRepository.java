@@ -4,6 +4,7 @@ import io.github.dgavrikov.core.inbox.model.InboxEvent;
 import io.github.dgavrikov.core.inbox.model.InboxStatus;
 
 import java.time.OffsetDateTime;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -19,19 +20,23 @@ public interface InboxRepository {
      *
      * @param event The typed or wildcard immutable data container carrying raw payload and metadata.
      * @return true if the row was successfully recorded in a 'PROCESSING' state;
-     *         false if a duplicate key conflict was caught and dropped at the database boundary.
+     * false if a duplicate key conflict was caught and dropped at the database boundary.
      */
     boolean save(InboxEvent<?> event);
 
     /**
-     * Polls a isolated chunk of stagnant or failed inbox event messages utilizing a high-performance
+     * Polls an isolated chunk of stagnant or failed inbox event messages utilizing a high-performance
      * non-blocking locking strategy designed for distributed multi-pod cluster scaling.
      *
-     * @param timeBoundary The historical age threshold point defining whether a PROCESSING event is abandoned.
-     * @param batchSize    The maximum allowed allocation limit block size returned in a single round-trip.
+     * @param timeBoundary       The historical age threshold point defining whether a PROCESSING event is abandoned.
+     * @param batchSize          The maximum allowed allocation limit block size returned in a single round-trip.
+     * @param excludedEventTypes Collection of event type names whose target pools are currently overloaded
+     *                           and should be skipped during this recovery sweep (empty or null for no exclusions).
      * @return A list containing pre-mapped wildcard events safely locked and updated via FOR UPDATE SKIP LOCKED.
      */
-    List<InboxEvent<?>> fetchBatchForRecovery(OffsetDateTime timeBoundary, int batchSize);
+    List<InboxEvent<?>> fetchBatchForRecovery(OffsetDateTime timeBoundary,
+                                              int batchSize,
+                                              Collection<String> excludedEventTypes);
 
     /**
      * Executes localized atomic status batch updates across a list of target primary keys.

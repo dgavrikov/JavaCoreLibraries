@@ -8,7 +8,6 @@ import io.github.dgavrikov.core.inbox.model.InboxPayloadPlugin;
 import io.github.dgavrikov.core.inbox.model.InboxStatus;
 import io.github.dgavrikov.core.inbox.properties.InboxProperties;
 import io.github.dgavrikov.core.inbox.repository.InboxRepository;
-import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 import org.jetbrains.annotations.NotNull;
@@ -18,9 +17,9 @@ import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.support.CronTrigger;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.*;
-import java.util.concurrent.BlockingQueue;
 import java.util.stream.Collectors;
 
 /**
@@ -34,36 +33,12 @@ import java.util.stream.Collectors;
 public class InboxMaintenanceWorker implements ApplicationListener<ApplicationReadyEvent> {
     private final static InboxMetricServices METRIC_SERVICE = InboxMetricServices.MAINTENANCE;
 
-    /**
-     * Heterogeneous internal low-latency memory buffer streaming target queue.
-     */
-    private final BlockingQueue<InboxEvent<?>> inboxMemoryQueue;
-
-    /**
-     * System-wide extension plugin dictionary mapping explicit text discriminator names to functional handlers.
-     */
+    private final InboxPoolRegistry poolRegistry;
     private final Map<String, InboxPayloadPlugin<?>> pluginRegistry;
-
-    /**
-     * Localized immutable configuration property descriptor data record.
-     */
+    private final Map<String, List<String>> eventTypesByPool;
     private final InboxProperties inboxProperties;
-
-    /**
-     * Primary transactional data access database layer adapter hook.
-     */
     private final InboxRepository inboxRepository;
-
-    /**
-     * Isolated system scheduling framework task driver running background sweep heartbeats.
-     */
     private final TaskScheduler taskScheduler;
-
-    /**
-     * Reactive backpressure threshold metric calculated dynamically to guard against memory allocation overflow traps.
-     */
-    private final int capacityThreshold;
-
     private final InboxMetricService inboxMetricService;
 
     /**
@@ -71,26 +46,38 @@ public class InboxMaintenanceWorker implements ApplicationListener<ApplicationRe
      * localized metadata routing catalogs for safe emergency transaction log reconstruction.
      */
     public InboxMaintenanceWorker(
-            BlockingQueue<InboxEvent<?>> inboxMemoryQueue,
+            InboxPoolRegistry poolRegistry,
             Collection<InboxPayloadPlugin<?>> plugins,
             TaskScheduler scheduler,
             InboxProperties inboxProperties,
             InboxRepository inboxRepository,
             InboxMetricService inboxMetricService
     ) {
-        this.inboxMemoryQueue = inboxMemoryQueue;
+        this.poolRegistry = poolRegistry;
         this.inboxProperties = inboxProperties;
         this.inboxRepository = inboxRepository;
         this.taskScheduler = scheduler;
         this.inboxMetricService = inboxMetricService;
-        this.capacityThreshold = (int) (inboxProperties.inMemoryQueue().capacity() * 0.5);
 
-        this.pluginRegistry = CollectionUtils.isEmpty(plugins)
-                ? Map.of()
-                : plugins.stream()
-                .collect(Collectors.toMap(
-                        p -> p.getSupportedType().name(),
-                        p -> p));
+        if (CollectionUtils.isEmpty(plugins)) {
+            this.pluginRegistry = Map.of();
+            this.eventTypesByPool = Map.of();
+        } else {
+            this.pluginRegistry = plugins.stream()
+                    .collect(Collectors.toMap(
+                            p -> p.getSupportedType().name(),
+                            p -> p,
+                            (existing, replacement) -> existing
+                    ));
+
+            Map<String, List<String>> grouped = new HashMap<>();
+            for (InboxPayloadPlugin<?> plugin : plugins) {
+                String resolvedPool = poolRegistry.getPoolContext(plugin.getPoolName()).name();
+                grouped.computeIfAbsent(resolvedPool, k -> new ArrayList<>())
+                        .add(plugin.getSupportedType().name());
+            }
+            this.eventTypesByPool = Collections.unmodifiableMap(grouped);
+        }
     }
 
     /**
@@ -99,35 +86,43 @@ public class InboxMaintenanceWorker implements ApplicationListener<ApplicationRe
      */
     @Override
     public void onApplicationEvent(@NotNull ApplicationReadyEvent event) {
-        taskScheduler.scheduleWithFixedDelay(this::runRecovery,
-                Duration.ofMillis(inboxProperties.recoveryProps().recoveryIntervalDelayMs()));
+        Instant recoveryStart = Instant.now().plusMillis(inboxProperties.recoveryProps().initialDelayMs());
+        Duration recoveryDelay = Duration.ofMillis(inboxProperties.recoveryProps().recoveryIntervalDelayMs());
 
+        taskScheduler.scheduleWithFixedDelay(this::runRecovery, recoveryStart, recoveryDelay);
         taskScheduler.schedule(this::runCleanup, new CronTrigger(inboxProperties.cleanupProps().cronExpression()));
     }
 
-    /**
-     * Executes non-blocking row-level recovery operations across a multi-pod cluster deployment.
-     * Evaluates backpressure status flags before loading data out of the database layer,
-     * and performs early validation checks to securely isolate poison pill corruption strings.
-     */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void runRecovery() {
-        if (inboxMemoryQueue.size() > capacityThreshold) {
-            log.debug("Recovery engine skipped. Memory queue usage over 50%. Current size: {}", inboxMemoryQueue.size());
+        Set<String> allPools = poolRegistry.getAllPoolNames();
+        int heavilyLoadedCount = 0;
+        List<String> excludedEventTypes = new ArrayList<>();
+
+        for (String poolName : allPools) {
+            if (poolRegistry.getPoolContext(poolName).isHeavilyLoaded()) {
+                heavilyLoadedCount++;
+                List<String> poolTypes = eventTypesByPool.get(poolName);
+                if (poolTypes != null) {
+                    excludedEventTypes.addAll(poolTypes);
+                }
+            }
+        }
+
+        if (heavilyLoadedCount == allPools.size()) {
+            log.debug("Recovery skipped. All {} pool queues are heavily loaded (>50%).", allPools.size());
             inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.MEMORY_QUEUE_HEAVILY_LOADED);
             return;
         }
 
-        log.debug("Starting distributed database recovery sweep via FOR UPDATE SKIP LOCKED...");
-
         OffsetDateTime timeBoundary = OffsetDateTime.now()
                 .minusSeconds(inboxProperties.recoveryProps().timeDepthSec());
 
-        // High-Speed database transaction window: locks and updates rows instantly.
-        // Returns the batch data frame and closes the connection context to safeguard the HikariCP pool.
         List<InboxEvent<?>> rawRecoveredEvents = inboxRepository.fetchBatchForRecovery(
                 timeBoundary,
-                inboxProperties.recoveryProps().batchSize());
+                inboxProperties.recoveryProps().batchSize(),
+                excludedEventTypes
+        );
 
         if (CollectionUtils.isEmpty(rawRecoveredEvents)) {
             return;
@@ -135,48 +130,43 @@ public class InboxMaintenanceWorker implements ApplicationListener<ApplicationRe
 
         List<String> poisonPillIds = new ArrayList<>();
 
-        // Re-validate and populate active domain models entirely decoupled from database transaction boundaries
         for (InboxEvent rawEvent : rawRecoveredEvents) {
             InboxPayloadPlugin plugin = pluginRegistry.get(rawEvent.eventType().name());
             if (plugin == null) {
                 log.error("No plugin registered for type: {}. Event {} marked as failed.",
                         rawEvent.eventType().asString(), rawEvent.messageId());
                 poisonPillIds.add(rawEvent.messageId());
-                inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.PLUGIN_NOT_REGISTRY);
+                inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.PLUGIN_NOT_REGISTERED);
                 continue;
             }
 
-            // Reconstruct the strongly-typed domain model POJO using the early validation interface barrier
             Optional<?> domainContextOpt = plugin.validate(rawEvent.payload());
-
             if (domainContextOpt.isEmpty()) {
-                // Intercept payload schemas corrupted at rest (Poison Pills) and flag them for permanent isolation
                 log.error("Poison pill detected during recovery for messageId: {}. Marking as FAILED.", rawEvent.messageId());
                 poisonPillIds.add(rawEvent.messageId());
                 inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.PAYLOAD_VALIDATION_ERROR);
                 continue;
             }
 
-            // Allocate a new immutable record instance tracking the verified structural context
             InboxEvent<?> enrichedEvent = InboxEvent.builder()
                     .messageId(rawEvent.messageId())
                     .eventType(rawEvent.eventType())
                     .payload(rawEvent.payload())
                     .domainContext(domainContextOpt.get())
                     .headers(rawEvent.headers())
+                    .traceInfo(rawEvent.traceInfo())
                     .build();
 
-            boolean offered = inboxMemoryQueue.offer(enrichedEvent);
+            InboxPoolRegistry.PoolContext targetPool = poolRegistry.getPoolContext(plugin.getPoolName());
+            boolean offered = targetPool.queue().offer(enrichedEvent);
             if (!offered) {
-                // Buffer capacity limit reached. Terminate execution loop immediately.
-                // Records left behind remain safely configured in a 'PROCESSING' state inside PostgreSQL for a later cycle.
-                log.warn("Queue capacity limit reached during recovery. Event {} and subsequent left in DB.", rawEvent.messageId());
+                // Не делаем break, чтобы остальные события батча для других свободных пулов спокойно разложились
+                log.warn("Queue capacity limit reached during recovery for pool [{}]. Event {} left in DB.",
+                        targetPool.name(), rawEvent.messageId());
                 inboxMetricService.increment(METRIC_SERVICE, InboxMetricCounters.MEMORY_QUEUE_IS_FULL);
-                break;
             }
         }
 
-        // Mass-update corrupted traces via a single aggregate network query sequence
         if (!poisonPillIds.isEmpty()) {
             inboxRepository.changeStatusInBatch(poisonPillIds, InboxStatus.FAILED, "Poison pill: validation failed during recovery");
         }

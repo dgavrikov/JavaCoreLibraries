@@ -3,12 +3,23 @@ io:
     dgavrikov:
       core:
         inbox:
-          in-memory-queue:
-            capacity: ${INBOX_IN_MEMORY_QUEUE_CAPACITY:10000}
-          worker-props:
-            initial-delay-ms: ${INBOX_WORKER_INITIAL_DELAY_MS:500}
-            scan-memory-queue-interval-delay-ms: ${INBOX_WORKER_SCAN_INTERVAL_MS:25}
-            batch-size: ${INBOX_WORKER_BATCH_SIZE:50}
+          default-pool:
+            queue-capacity: ${INBOX_DEFAULT_POOL_QUEUE_CAPACITY:10000}
+            initial-delay-ms: ${INBOX_DEFAULT_POOL_INITIAL_DELAY_MS:500}
+            scan-interval-delay-ms: ${INBOX_DEFAULT_POOL_SCAN_INTERVAL_MS:25}
+            batch-size: ${INBOX_DEFAULT_POOL_BATCH_SIZE:50}
+          # Пример настройки изолированных пулов:
+          # pools:
+          #   PAYMENTS:
+          #     queue-capacity: 5000
+          #     initial-delay-ms: 500
+          #     scan-interval-delay-ms: 10
+          #     batch-size: 100
+          #   BULK_IMPORT:
+          #     queue-capacity: 2000
+          #     initial-delay-ms: 1000
+          #     scan-interval-delay-ms: 100
+          #     batch-size: 10
           recovery-props:
             initial-delay-ms: ${INBOX_RECOVERY_INITIAL_DELAY_MS:5000}
             recovery-interval-delay-ms: ${INBOX_RECOVERY_INTERVAL_DELAY_MS:60000}

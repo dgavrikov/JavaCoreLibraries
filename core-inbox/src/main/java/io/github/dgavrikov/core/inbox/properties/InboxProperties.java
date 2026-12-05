@@ -3,6 +3,8 @@ package io.github.dgavrikov.core.inbox.properties;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
+import java.util.Map;
+
 /**
  * Type-safe configuration properties for the Core Transactional Inbox infrastructure.
  * Maps the "io.github.dgavrikov.core.inbox" prefix directly from environment variables
@@ -10,11 +12,11 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  */
 @ConfigurationProperties(prefix = "io.github.dgavrikov.core.inbox")
 public record InboxProperties(
-        /** Internal low-latency streaming memory buffer properties. */
-        @DefaultValue InboxInMemoryQueue inMemoryQueue,
+        /** Default pool configuration used when a plugin does not specify a custom pool or specifies an unknown one. */
+        @DefaultValue PoolProps defaultPool,
 
-        /** Asynchronous virtual-thread worker pipeline configurations. */
-        @DefaultValue InboxWorkerProps workerProps,
+        /** Named isolated worker pools keyed by pool identifier (e.g., "PAYMENTS", "BULK_REPORTS"). */
+        Map<String, PoolProps> pools,
 
         /** Distributed background recovery engine properties. */
         @DefaultValue InboxRecoveryProps recoveryProps,
@@ -23,22 +25,17 @@ public record InboxProperties(
         @DefaultValue InboxCleanupProps cleanupProps
 ) {
     /**
-     * Low-latency in-memory storage buffer metrics.
+     * Execution and memory buffer parameters for a single isolated processing pool.
      */
-    public record InboxInMemoryQueue(
+    public record PoolProps(
             /** The maximum bound capacity of the ArrayBlockingQueue to prevent application OOM. */
-            @DefaultValue("10000") int capacity
-    ) {}
+            @DefaultValue("10000") int queueCapacity,
 
-    /**
-     * Core worker configuration for pulling elements from memory and dispatching to virtual threads.
-     */
-    public record InboxWorkerProps(
             /** The delay period in milliseconds before the asynchronous processing loop starts. */
             @DefaultValue("500") long initialDelayMs,
 
             /** Interval spacing in milliseconds to aggressively drain and scan the in-memory queue. */
-            @DefaultValue("25") long scanMemoryQueueIntervalDelayMs,
+            @DefaultValue("25") long scanIntervalDelayMs,
 
             /** Maximum allocation window size sliced out of the memory buffer per runtime dispatch cycle. */
             @DefaultValue("50") int batchSize

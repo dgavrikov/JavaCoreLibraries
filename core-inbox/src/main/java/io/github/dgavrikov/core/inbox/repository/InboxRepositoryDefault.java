@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.dgavrikov.core.inbox.model.InboxEvent;
 import io.github.dgavrikov.core.inbox.model.InboxEventType;
 import io.github.dgavrikov.core.inbox.model.InboxStatus;
+import io.github.dgavrikov.core.inbox.service.InboxPoolRegistry;
 import lombok.RequiredArgsConstructor;
 import org.intellij.lang.annotations.Language;
 import org.springframework.dao.DuplicateKeyException;
@@ -17,7 +18,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.time.OffsetDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -37,23 +40,13 @@ public class InboxRepositoryDefault implements InboxRepository {
     private static final TypeReference<Map<String, String>> HEADERS_TYPE_REF = new TypeReference<>() {
     };
 
-    /**
-     * High-speed raw insertion statement enforcing immediate storage-level idempotent deduplication.
-     * Bypasses the traditional 'NEW' phase by committing directly as 'PROCESSING' to maintain Zero-DB-Read limits.
-     * Bypasses the traditional 'NEW' phase by committing directly as 'PROCESSING' to maintain Zero-DB-Read limits.
-     */
     @Language("SQL")
     private static final String SQL_INSERT = """
             INSERT INTO inbox_events (message_id, event_type, payload, headers, status, trace_info)
-                VALUES (:messageId, :eventType, :payload::jsonb, :headers::jsonb, 'PROCESSING', :trace_info)
+                VALUES (:messageId, :eventType, :payload, :headers, 'PROCESSING', :trace_info)
                 ON CONFLICT (message_id) DO NOTHING;
             """;
 
-    /**
-     * Distributed concurrency recovery block selecting stale rows stuck in a 'PROCESSING' state.
-     * Maps natively onto the partial index 'idx_inbox_recovery_processing', executing a non-blocking
-     * FOR UPDATE SKIP LOCKED subquery to safely lock expired message events across multi-pod cluster nodes.
-     */
     @Language("SQL")
     private static final String SQL_FETCH_RECOVERY_PROCESSING = """
             UPDATE inbox_events
@@ -70,15 +63,28 @@ public class InboxRepositoryDefault implements InboxRepository {
             RETURNING message_id, event_type, payload, headers, trace_info;
             """;
 
-    /**
-     * Distributed concurrency recovery block selecting failed events managed by exponential backoff scheduling.
-     * Maps natively onto the partial index 'idx_inbox_recovery_failed', isolating target message records
-     * via a non-blocking FOR UPDATE SKIP LOCKED query segment when their scheduling time horizon is reached.
-     */
+    @Language("SQL")
+    private static final String SQL_FETCH_RECOVERY_PROCESSING_FILTERED = """
+            UPDATE inbox_events
+            SET updated_at = NOW()
+            WHERE message_id IN (
+                SELECT message_id FROM (
+                    SELECT message_id, next_execution_at FROM inbox_events
+                    WHERE status = 'PROCESSING'
+                      AND updated_at <= :timeBoundary
+                      AND event_type NOT IN (:excludedEventTypes)
+                ) h
+                ORDER BY next_execution_at ASC
+                FOR UPDATE SKIP LOCKED
+                LIMIT :batchSize
+            )
+            RETURNING message_id, event_type, payload, headers, trace_info;
+            """;
+
     @Language("SQL")
     private static final String SQL_FETCH_RECOVERY_FAILED = """
             UPDATE inbox_events
-            SET updated_at = NOW()
+            SET updated_at = NOW(), status = 'PROCESSING'
             WHERE message_id IN (
                 SELECT message_id FROM (
                     SELECT message_id, next_execution_at FROM inbox_events
@@ -91,12 +97,24 @@ public class InboxRepositoryDefault implements InboxRepository {
             RETURNING message_id, event_type, payload, headers, trace_info;
             """;
 
+    @Language("SQL")
+    private static final String SQL_FETCH_RECOVERY_FAILED_FILTERED = """
+            UPDATE inbox_events
+            SET updated_at = NOW(), status = 'PROCESSING'
+            WHERE message_id IN (
+                SELECT message_id FROM (
+                    SELECT message_id, next_execution_at FROM inbox_events
+                    WHERE status = 'FAILED'
+                      AND next_execution_at <= NOW()
+                      AND event_type NOT IN (:excludedEventTypes)
+                ) h
+                ORDER BY next_execution_at ASC
+                FOR UPDATE SKIP LOCKED
+                LIMIT :batchSize
+            )
+            RETURNING message_id, event_type, payload, headers, trace_info;
+            """;
 
-    /**
-     * Partitioned transaction log deletion segment targeting old historical data entries.
-     * Wraps execution blocks inside a localized Common Table Expression (CTE) with low row limits
-     * and FOR NO KEY UPDATE SKIP LOCKED boundaries to safely wipe indexes without risking lock escalations.
-     */
     @Language("SQL")
     private static final String SQL_PURGE_PROCESSED = """
             WITH rows_to_delete as (
@@ -131,14 +149,7 @@ public class InboxRepositoryDefault implements InboxRepository {
             WHERE message_id IN (:ids)
             """;
 
-    /**
-     * Internal Spring NamedParameterJdbcTemplate engine driver.
-     */
     private final NamedParameterJdbcTemplate jdbcTemplate;
-
-    /**
-     * High-performance Jackson object mapper used for flat metadata map transformations.
-     */
     private final ObjectMapper objectMapper;
 
     /**
@@ -149,13 +160,15 @@ public class InboxRepositoryDefault implements InboxRepository {
     @Override
     public boolean save(InboxEvent<?> event) {
         try {
-            String jsonHeaders = objectMapper.writeValueAsString(event.headers());
+            String jsonHeaders = (event.headers() == null || event.headers().isEmpty())
+                    ? null
+                    : objectMapper.writeValueAsString(event.headers());
 
             SqlParameterSource params = new MapSqlParameterSource()
                     .addValue("messageId", event.messageId())
                     .addValue("eventType", event.eventType().asString())
-                    .addValue("payload", event.payload())
-                    .addValue("headers", jsonHeaders)
+                    .addValue("payload", event.payload(), Types.OTHER)
+                    .addValue("headers", jsonHeaders, Types.OTHER)
                     .addValue("trace_info", event.traceInfo());
 
             int affected = jdbcTemplate.update(SQL_INSERT, params);
@@ -175,27 +188,36 @@ public class InboxRepositoryDefault implements InboxRepository {
      * This sequence bypasses row-locking union traps in PostgreSQL while ensuring total partial index utilization.
      */
     @Override
-    public List<InboxEvent<?>> fetchBatchForRecovery(OffsetDateTime timeBoundary, int batchSize) {
-        SqlParameterSource processingParams = new MapSqlParameterSource()
+    public List<InboxEvent<?>> fetchBatchForRecovery(OffsetDateTime timeBoundary,
+                                                     int batchSize,
+                                                     Collection<String> excludedEventTypes) {
+        boolean hasExclusions = excludedEventTypes != null && !excludedEventTypes.isEmpty();
+
+        MapSqlParameterSource processingParams = new MapSqlParameterSource()
                 .addValue("timeBoundary", timeBoundary)
                 .addValue("batchSize", batchSize);
+        if (hasExclusions) {
+            processingParams.addValue("excludedEventTypes", excludedEventTypes);
+        }
 
-        List<InboxEvent<?>>  processedResult = jdbcTemplate.query(SQL_FETCH_RECOVERY_PROCESSING, processingParams, this::mapRowToEvent);
+        String processingSql = hasExclusions ? SQL_FETCH_RECOVERY_PROCESSING_FILTERED : SQL_FETCH_RECOVERY_PROCESSING;
+        List<InboxEvent<?>> processedResult = jdbcTemplate.query(processingSql, processingParams, this::mapRowToEvent);
 
         int remainingSize = batchSize - processedResult.size();
-        if(remainingSize <= 0)
+        if (remainingSize <= 0)
             return processedResult;
 
-        SqlParameterSource failedParams = new MapSqlParameterSource()
+        MapSqlParameterSource failedParams = new MapSqlParameterSource()
                 .addValue("batchSize", remainingSize);
+        if (hasExclusions) {
+            failedParams.addValue("excludedEventTypes", excludedEventTypes);
+        }
 
-        List<InboxEvent<?>>  failedResult = jdbcTemplate.query(SQL_FETCH_RECOVERY_FAILED, failedParams, this::mapRowToEvent);
+        String failedSql = hasExclusions ? SQL_FETCH_RECOVERY_FAILED_FILTERED : SQL_FETCH_RECOVERY_FAILED;
+        List<InboxEvent<?>> failedResult = jdbcTemplate.query(failedSql, failedParams, this::mapRowToEvent);
 
-        if(failedResult.isEmpty())
-            return processedResult;
-
-        if (processedResult.isEmpty())
-            return failedResult;
+        if (failedResult.isEmpty()) return processedResult;
+        if (processedResult.isEmpty()) return failedResult;
 
         return Stream.concat(processedResult.stream(), failedResult.stream()).toList();
     }
@@ -245,9 +267,11 @@ public class InboxRepositoryDefault implements InboxRepository {
             return InboxEvent.builder()
                     .messageId(rs.getString("message_id"))
                     .eventType(eventType)
-                    .payload(rs.getString("payload")) // Маппим в rawPayload
-                    .domainContext(null) // На этапе вычитки из БД контекста еще нет, его восстановит MaintenanceWorker
-                    .headers(rawHeaders != null ? objectMapper.readValue(rawHeaders, HEADERS_TYPE_REF) : Map.of())
+                    .payload(rs.getString("payload"))
+                    .domainContext(null)
+                    .headers(rawHeaders != null && !"null".equals(rawHeaders)
+                            ? objectMapper.readValue(rawHeaders, HEADERS_TYPE_REF)
+                            : Map.of())
                     .traceInfo(rs.getString("trace_info"))
                     .build();
         } catch (JsonProcessingException e) {

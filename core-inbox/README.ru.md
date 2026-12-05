@@ -6,9 +6,10 @@
 
 ## Архитектурные принципы (Staff Design)
 
-1. **Explicit Thread Separation:** Раздельные пулы потоков для low-latency обработки in-memory буфера и фоновых задач СУБД.
-2. **Backpressure Guard:** Защита СУБД от перегрузки при заполнении очереди более чем на 50%.
-3. **Split-Batching Update & Zero DB Read:** Отказ от чтений на счастливом пути и пакетное обновление статусов через `WHERE message_id IN (:ids)`.
+1. **Bulkhead Pool Isolation:** Изолированные in-memory очереди, независимые циклы воркеров и раздельные контуры recovery-вычитки по именованным пулам (защита критичного трафика от «шумных соседей» с фолбэком в `DEFAULT`).
+2. **Explicit Thread Separation:** Раздельные пулы потоков для low-latency обработки in-memory буфера и фоновых задач СУБД.
+3. **Backpressure Guard:** Защита СУБД от перегрузки при заполнении очереди более чем на 50%.
+4. **Split-Batching Update & Zero DB Read:** Отказ от чтений на счастливом пути и пакетное обновление статусов через `WHERE message_id IN (:ids)`.
 
 ---
 
@@ -29,23 +30,35 @@
 
 Все параметры полностью переопределяемы через переменные окружения контейнера (12-Factor App). Настройки по умолчанию зашиты в Java Records на уровне компиляции.
 
+Обработка сообщений изолирована по пулам (паттерн **Bulkhead**): обязательный пул `DEFAULT` поднимается всегда автоматически, а дополнительные пулы (например, для разделения критичного транзакционного трафика и тяжелых фоновых потоков) задаются в секции `pools`.
+
 ```yaml
 io:
   github:
     dgavrikov:
       core:
         inbox:
-          # Внутренняя low-latency очередь для быстрой разгрузки транспортных потоков (Kafka консьюмеров)
-          in-memory-queue:
-            capacity: \${INBOX_IN_MEMORY_QUEUE_CAPACITY:10000}
+          # Настройки пула по умолчанию (используется, если в плагине не задан getPoolName() или указан неизвестный пул)
+          default-pool:
+            queue-capacity: \${INBOX_DEFAULT_POOL_QUEUE_CAPACITY:10000}
+            initial-delay-ms: \${INBOX_DEFAULT_POOL_INITIAL_DELAY_MS:500}
+            scan-interval-delay-ms: \${INBOX_DEFAULT_POOL_SCAN_INTERVAL_MS:25}
+            batch-size: \${INBOX_DEFAULT_POOL_BATCH_SIZE:50}
 
-          # Настройки батчинга для выгребания из памяти и процессинга на виртуальных потоках
-          worker-props:
-            initial-delay-ms: \${INBOX_WORKER_INITIAL_DELAY_MS:500}
-            scan-memory-queue-interval-delay-ms: \${INBOX_WORKER_SCAN_INTERVAL_MS:25}
-            batch-size: \${INBOX_WORKER_BATCH_SIZE:50}
+          # Опциональные изолированные пулы обработки (каждый пул имеет свою очередь в памяти и свой цикл воркера)
+          pools:
+            PAYMENTS:
+              queue-capacity: \${INBOX_PAYMENTS_POOL_QUEUE_CAPACITY:5000}
+              initial-delay-ms: \${INBOX_PAYMENTS_POOL_INITIAL_DELAY_MS:500}
+              scan-interval-delay-ms: \${INBOX_PAYMENTS_POOL_SCAN_INTERVAL_MS:10}
+              batch-size: \${INBOX_PAYMENTS_POOL_BATCH_SIZE:100}
+            BULK_IMPORT:
+              queue-capacity: \${INBOX_BULK_POOL_QUEUE_CAPACITY:2000}
+              initial-delay-ms: \${INBOX_BULK_POOL_INITIAL_DELAY_MS:1000}
+              scan-interval-delay-ms: \${INBOX_BULK_POOL_SCAN_INTERVAL_MS:100}
+              batch-size: \${INBOX_BULK_POOL_BATCH_SIZE:10}
 
-          # Распределенный движок восстановления (поднятие «зависших» PROCESSING и FAILED хвостов)
+          # Распределенный движок восстановления (поднятие «зависших» PROCESSING и FAILED хвостов в разрезе каждого пула)
           recovery-props:
             initial-delay-ms: \${INBOX_RECOVERY_INITIAL_DELAY_MS:5000}
             recovery-interval-delay-ms: \${INBOX_RECOVERY_INTERVAL_DELAY_MS:60000}
@@ -71,6 +84,8 @@ io:
 
 Реализуйте этот интерфейс в прикладном или доменном слое вашего сервиса для валидации входящего payload и выполнения чистой бизнес-логики без магии Spring AOP, рефлексии и прокси-оберток. Метод `process` гарантированно исполняется внутри изолированного рантайма на **Java 21 Virtual Threads** и принимает полностью готовый, типизированный контекст.
 
+Через метод `getPoolName()` можно привязать обработчик к выделенному пулу из конфигурации (паттерн **Bulkhead**), чтобы изолировать критичный транзакционный трафик от тяжелых фоновых потоков. Если метод не переопределен или указанный пул отсутствует в конфиге, события автоматически маршрутизируются в пул `DEFAULT`.
+
 ```java
 package io.github.dgavrikov.examples.inbox;
 
@@ -79,6 +94,8 @@ import io.github.dgavrikov.core.inbox.model.InboxEvent;
 import io.github.dgavrikov.core.inbox.model.InboxEventType;
 import io.github.dgavrikov.core.inbox.model.InboxPayloadPlugin;
 import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+
 import java.util.Optional;
 
 @Component
@@ -94,15 +111,21 @@ public class AccountCreatedInboxPlugin implements InboxPayloadPlugin<AccountDto>
     }
 
     @Override
+    public String getPoolName() {
+        // Маршрутизируем события в изолированный пул из конфигурации (по умолчанию используется "DEFAULT")
+        return "PAYMENTS";
+    }
+
+    @Override
     public Optional<AccountDto> validate(String rawPayload) {
         try {
             // Совмещаем десериализацию и базовую структурную проверку на самом входе
             AccountDto dto = objectMapper.readValue(rawPayload, AccountDto.class);
-            
+
             if (dto.getNumber() == null || dto.getNumber().isBlank()) {
                 return Optional.empty(); // Защита от бизнес-мусора
             }
-            
+
             return Optional.of(dto);
         } catch (Exception e) {
             // Любой синтаксический сбой (Poison Pill) отсекается до похода в базу данных
@@ -133,7 +156,7 @@ public class AccountCreatedInboxPlugin implements InboxPayloadPlugin<AccountDto>
 
 ## Использование в транспортном слое (Kafka Consumer)
 
-Первичная фиксация входящего сообщения и его мгновенная дедупликация на native-ограничениях первичного ключа происходят через `InboxPlatformCoordinator` внутри границ активной транзакции (транспорта или ручной бизнес-сессии). Сообщение попадет в low-latency in-memory очередь для асинхронной обработки виртуальными потоками **строго после успешного коммита транзакции в БД**, полностью исключая race conditions и утерю сообщений при падении пода.
+Первичная фиксация входящего сообщения и его мгновенная дедупликация на native-ограничениях первичного ключа происходят через `InboxPlatformCoordinator` внутри границ активной транзакции (транспорта или ручной бизнес-сессии). Сообщение попадет в low-latency in-memory очередь **соответствующего пула** для асинхронной обработки виртуальными потоками **строго после успешного коммита транзакции в БД**, полностью исключая race conditions и утерю сообщений при падении пода.
 
 ```java
 package io.github.dgavrikov.examples.listener;
@@ -144,6 +167,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+
 import java.util.Map;
 
 @Component
@@ -157,12 +181,13 @@ public class AccountKafkaConsumer {
     public void onMessage(ConsumerRecord<String, String> record) {
         
         // Передаем сырые данные единственному фасаду платформы. 
-        // Вся магия десериализации, валидации и дедупликации скрыта внутри.
+        // Вся магия десериализации, валидации, маршрутизации по пулам и дедупликации скрыта внутри.
         boolean accepted = inboxCoordinator.coordinate(
                 record.key(), 
                 "ACCOUNT_CREATED", 
                 record.value(), 
-                Map.of("partition", String.valueOf(record.partition()))
+                Map.of("partition", String.valueOf(record.partition())),
+                null // traceInfo: если null, координатор автоматически подхватит текущий активный спан трейсинга
         );
         
         if (!accepted) {
@@ -172,6 +197,7 @@ public class AccountKafkaConsumer {
         }
     }
 }
+```
 
 ```
 

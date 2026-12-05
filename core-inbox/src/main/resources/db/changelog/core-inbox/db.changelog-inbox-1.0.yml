@@ -1,21 +1,41 @@
 databaseChangeLog:
-  - changeSet:
-      id: core-inbox-init-script
-      author: d.gavrikov
-      comment: Create unified system table for Transactional Outbox with high-load indexes
-      changes:
-        - sqlFile:
-            dbms: postgresql
-            relativeToChangelogFile: true
-            path: "scripts/postgresql/inbox-init-v1.sql"
-            endDelimiter: ";"
-            splitStatements: true
-            stripComments: false
-      rollback:
-        - sqlFile:
-            dbms: postgresql
-            relativeToChangelogFile: true
-            path: "scripts/postgresql/inbox-init-v1-rollback.sql"
-            endDelimiter: ";"
-            splitStatements: true
-            stripComments: false
+    - changeSet:
+        id: core-inbox-init-script
+        author: d.gavrikov
+        comment: Create unified system table for Transactional Outbox with high-load indexes
+        changes:
+            - sqlFile:
+                dbms: postgresql
+                relativeToChangelogFile: true
+                path: "scripts/postgresql/inbox-init-v1.sql"
+                endDelimiter: ";"
+                splitStatements: true
+                stripComments: false
+        rollback:
+            - sqlFile:
+                dbms: postgresql
+                relativeToChangelogFile: true
+                path: "scripts/postgresql/inbox-init-v1-rollback.sql"
+                endDelimiter: ";"
+                splitStatements: true
+                stripComments: false
+    - changeSet:
+          id: core-inbox-include-event-type-v1.1
+          author: d.gavrikov
+          comment: Include event_type in partial recovery indexes to support Index-Only Scan during pool filtering
+          changes:
+              - sqlFile:
+                    dbms: postgresql
+                    relativeToChangelogFile: true
+                    path: "scripts/postgresql/v.1.1-inbox-include-event-type.sql"
+                    endDelimiter: ";"
+                    splitStatements: true
+                    stripComments: false
+          rollback:
+              - sqlFile:
+                    dbms: postgresql
+                    relativeToChangelogFile: true
+                    path: "scripts/postgresql/v.1.1-inbox-include-event-type-rollback.sql"
+                    endDelimiter: ";"
+                    splitStatements: true
+                    stripComments: false

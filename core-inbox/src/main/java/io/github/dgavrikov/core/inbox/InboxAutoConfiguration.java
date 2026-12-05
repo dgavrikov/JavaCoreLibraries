@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.dgavrikov.core.config.SchedulerConfigurationBuilder;
 import io.github.dgavrikov.core.config.YamlPropertyLoaderFactory;
 import io.github.dgavrikov.core.inbox.metric.InboxMetricService;
-import io.github.dgavrikov.core.inbox.model.InboxEvent;
 import io.github.dgavrikov.core.inbox.model.InboxPayloadPlugin;
 import io.github.dgavrikov.core.inbox.properties.InboxProperties;
 import io.github.dgavrikov.core.inbox.repository.InboxRepository;
@@ -12,8 +11,8 @@ import io.github.dgavrikov.core.inbox.repository.InboxRepositoryDefault;
 import io.github.dgavrikov.core.inbox.service.InboxBatchProcessor;
 import io.github.dgavrikov.core.inbox.service.InboxMaintenanceWorker;
 import io.github.dgavrikov.core.inbox.service.InboxPlatformCoordinator;
+import io.github.dgavrikov.core.inbox.service.InboxPoolRegistry;
 import io.github.dgavrikov.core.service.tracing.TraceMicrometer;
-import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -27,8 +26,6 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.scheduling.TaskScheduler;
 
 import java.util.Collection;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
 
 @AutoConfiguration
 @RequiredArgsConstructor
@@ -41,17 +38,17 @@ public class InboxAutoConfiguration {
     private final Environment env;
 
     @Bean
-    @ConditionalOnMissingBean(name = "inboxMemoryQueue")
-    public BlockingQueue<InboxEvent<?>> inboxMemoryQueue() {
-        return new ArrayBlockingQueue<>(inboxProperties.inMemoryQueue().capacity());
+    @ConditionalOnMissingBean
+    public InboxPoolRegistry inboxPoolRegistry() {
+        return new InboxPoolRegistry(inboxProperties);
     }
 
     @Bean
-    public TaskScheduler inboxWorkerScheduler() {
+    public TaskScheduler inboxWorkerScheduler(InboxPoolRegistry poolRegistry) {
         boolean isVirtual = env.getProperty("spring.threads.virtual.enabled", Boolean.class, false);
         return new SchedulerConfigurationBuilder("inbox-worker-")
                 .virtual(isVirtual)
-                .poolSize(1)
+                .poolSize(poolRegistry.size())
                 .build();
     }
 
@@ -60,36 +57,35 @@ public class InboxAutoConfiguration {
         boolean isVirtual = env.getProperty("spring.threads.virtual.enabled", Boolean.class, false);
         return new SchedulerConfigurationBuilder("inbox-maintenance-")
                 .virtual(isVirtual)
-                .poolSize(2) // Один на Recovery, один на Purge логи
+                .poolSize(2)
                 .build();
     }
 
     @Bean
     @ConditionalOnMissingBean(InboxRepository.class)
-    public InboxRepository inboxRepository(NamedParameterJdbcTemplate jdbcTemplate, ObjectMapper objectMapper) {
+    public InboxRepository inboxRepository(NamedParameterJdbcTemplate jdbcTemplate,
+                                           ObjectMapper objectMapper) {
         return new InboxRepositoryDefault(jdbcTemplate, objectMapper);
     }
 
     @Bean
-    public InboxMetricService outboxMetricService (MeterRegistry meterRegistry) {
+    public InboxMetricService inboxMetricService (MeterRegistry meterRegistry) {
         return new InboxMetricService(meterRegistry);
     }
 
     @Bean
     public InboxBatchProcessor inboxBatchProcessor(
             TaskScheduler inboxWorkerScheduler,
-            BlockingQueue<InboxEvent<?>> inboxMemoryQueue,
+            InboxPoolRegistry inboxPoolRegistry,
             Collection<InboxPayloadPlugin<?>> plugins,
-            InboxProperties properties,
             InboxRepository repository,
             InboxMetricService inboxMetricService,
             TraceMicrometer traceMicrometer
     ) {
         return new InboxBatchProcessor(
                 inboxWorkerScheduler,
-                inboxMemoryQueue,
+                inboxPoolRegistry,
                 plugins,
-                properties,
                 repository,
                 inboxMetricService,
                 traceMicrometer);
@@ -97,7 +93,7 @@ public class InboxAutoConfiguration {
 
     @Bean
     public InboxMaintenanceWorker inboxMaintenanceWorker(
-            BlockingQueue<InboxEvent<?>> inboxMemoryQueue,
+            InboxPoolRegistry inboxPoolRegistry,
             Collection<InboxPayloadPlugin<?>> plugins,
             TaskScheduler inboxMaintenanceScheduler,
             InboxProperties properties,
@@ -105,7 +101,7 @@ public class InboxAutoConfiguration {
             InboxMetricService inboxMetricService
     ) {
         return new InboxMaintenanceWorker(
-                inboxMemoryQueue,
+                inboxPoolRegistry,
                 plugins,
                 inboxMaintenanceScheduler,
                 properties,
@@ -115,14 +111,14 @@ public class InboxAutoConfiguration {
 
     @Bean
     public InboxPlatformCoordinator inboxPlatformCoordinator(
-            BlockingQueue<InboxEvent<?>> inboxMemoryQueue,
+            InboxPoolRegistry inboxPoolRegistry,
             Collection<InboxPayloadPlugin<?>> plugins,
             InboxRepository repository,
             InboxMetricService inboxMetricService,
             TraceMicrometer traceMicrometer
     ) {
         return new InboxPlatformCoordinator(
-                inboxMemoryQueue,
+                inboxPoolRegistry,
                 plugins,
                 repository,
                 inboxMetricService,

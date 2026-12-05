@@ -1,5 +1,7 @@
 package io.github.dgavrikov.core.inbox.model;
 
+import io.github.dgavrikov.core.inbox.service.InboxPoolRegistry;
+
 import java.util.Optional;
 
 /**
@@ -49,5 +51,15 @@ public interface InboxPayloadPlugin<T> {
      */
     default String getRateLimitGroupId() {
         return getSupportedType().asString();
+    }
+
+    /**
+     * Resolves the target isolated processing pool name for this plugin.
+     * Defaults to {@link InboxPoolRegistry#DEFAULT_POOL} ("DEFAULT").
+     *
+     * @return The pool identifier string configured in application properties.
+     */
+    default String getPoolName() {
+        return InboxPoolRegistry.DEFAULT_POOL;
     }
 }

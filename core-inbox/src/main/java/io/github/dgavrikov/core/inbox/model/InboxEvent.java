@@ -39,7 +39,7 @@ public record InboxEvent<T>(
 
         /**
          * Serialized distributed tracing context (e.g., W3C {@code traceparent}/{@code tracestate} or B3)
-         * captured at event creation to link asynchronous outbox relay execution with the origin transaction span.
+         * captured at event creation to link asynchronous inbox relay execution with the origin transaction span.
          */
         String traceInfo
 ) {

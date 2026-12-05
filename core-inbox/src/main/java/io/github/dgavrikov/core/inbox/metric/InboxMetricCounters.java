@@ -10,8 +10,8 @@ public enum InboxMetricCounters {
             "inbox_memory_queue_heavily_loaded",
             "Count of times the inbox in-memory queue exceeded its high-utilization threshold, indicating processing lag"
     ),
-    PLUGIN_NOT_REGISTRY(
-            "inbox_plugin_not_registry",
+    PLUGIN_NOT_REGISTERED(
+            "inbox_plugin_not_registered",
             "Total number of incoming events that could not be dispatched because a matching message handler or plugin was not registered"
     ),
     PAYLOAD_VALIDATION_ERROR(
@@ -26,7 +26,7 @@ public enum InboxMetricCounters {
             "inbox_cleanup_error",
             "Total number of errors encountered during the background cleanup or retention process of processed inbox messages"
     ),
-    DUPLICATE_MESSAGE_DB_DATABASE(
+    DUPLICATE_MESSAGE_IN_DATABASE(
             "inbox_duplicate_message_in_database",
             "Total number of duplicate messages detected and ignored based on database idempotency checks"
     ),

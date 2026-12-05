@@ -61,7 +61,7 @@
     </modules>
 
     <properties>
-        <revision>3.5.9</revision>
+        <revision>3.5.11</revision>
         <encoding>UTF-8</encoding>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
@@ -80,14 +80,16 @@
         <flatten-maven-plugin.version>1.7.3</flatten-maven-plugin.version>
         <jacoco-maven-plugin.version>0.8.13</jacoco-maven-plugin.version>
 
-        <lombok.version>1.18.46</lombok.version>
+        <lombok.version>1.18.48</lombok.version>
         <mapstruct.version>1.6.3</mapstruct.version>
         <jetbrains.version>26.1.0</jetbrains.version>
-        <commons-lang3.version>3.20.0</commons-lang3.version>
-        <commons-collection4.version>4.5.0</commons-collection4.version>
-        <micrometer.version>1.16.6</micrometer.version>
+        <commons-lang3.version>3.22.0</commons-lang3.version>
+        <commons-collection4.version>4.6.0</commons-collection4.version>
+        <micrometer.version>1.17.3</micrometer.version> <!-- 1.16.9 -->
+        <prometheus.version>1.10.0</prometheus.version>
         <commons-beanutils.version>1.11.0</commons-beanutils.version>
-        <plexus-utils.version>4.0.2</plexus-utils.version>
+        <io-lettuce.version>7.9.0.RELEASE</io-lettuce.version> <!-- 7.5.2.RELEASE -->
+        <plexus-utils.version>4.2.0</plexus-utils.version>
         <jna.version>5.19.1</jna.version> <!-- 5.18.1 -->
         <nimbus-jose-jwt.version>10.9.1</nimbus-jose-jwt.version>
         <org.eclipse.jgit.version>7.7.0.202606012155-r</org.eclipse.jgit.version>
@@ -98,7 +100,7 @@
         <java-uuid-generator.version>5.2.0</java-uuid-generator.version>
         <org.zalando.version>3.12.3</org.zalando.version>
         <java-jwt.version>4.5.2</java-jwt.version>
-        <jwks-rsa.version>0.24.1</jwks-rsa.version> <!-- 0.23.1 -->
+        <jwks-rsa.version>0.24.1</jwks-rsa.version>
 
     </properties>
     <dependencyManagement>
@@ -158,10 +160,52 @@
                 <artifactId>core-xml</artifactId>
                 <version>${revision}</version>
             </dependency>
+            <!-- micrometer and Prometheus -->
             <dependency>
                 <groupId>io.micrometer</groupId>
                 <artifactId>micrometer-bom</artifactId>
                 <version>${micrometer.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.prometheus</groupId>
+                <artifactId>prometheus-metrics-core</artifactId>
+                <version>${prometheus.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.prometheus</groupId>
+                <artifactId>prometheus-metrics-model</artifactId>
+                <version>${prometheus.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.prometheus</groupId>
+                <artifactId>prometheus-metrics-exposition-formats</artifactId>
+                <version>${prometheus.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.prometheus</groupId>
+                <artifactId>prometheus-metrics-exposition-textformats</artifactId>
+                <version>${prometheus.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.prometheus</groupId>
+                <artifactId>prometheus-metrics-tracer-common</artifactId>
+                <version>${prometheus.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.prometheus</groupId>
+                <artifactId>prometheus-metrics-tracer</artifactId>
+                <version>${prometheus.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.prometheus</groupId>
+                <artifactId>prometheus-metrics-config</artifactId>
+                <version>${prometheus.version}</version>
+            </dependency>
+            <!-- end -->
+            <dependency>
+                <groupId>io.lettuce</groupId>
+                <artifactId>lettuce-core</artifactId>
+                <version>${io-lettuce.version}</version>
             </dependency>
             <dependency>
                 <groupId>commons-beanutils</groupId>
@@ -181,7 +225,7 @@
             <dependency>
                 <groupId>org.codehaus.plexus</groupId>
                 <artifactId>plexus-utils</artifactId>
-                <version>${plexus-utils.version}</version>
+               <version>${plexus-utils.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.nimbusds</groupId>

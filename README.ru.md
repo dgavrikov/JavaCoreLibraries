@@ -38,7 +38,6 @@
 Предоставляет базовую функциональность для работы с логированием, мониторингом метрик, распределенной трассировкой и маскированием данных, а также общие утилитарные классы.
 
 ### Основные возможности
-* Предопределенный и настроенный бин `ObjectMapper` для работы с JSON.
 * Оптимизированные утилиты для работы с коллекциями.
 * Утилиты сериализации и десериализации со встроенной поддержкой сжатия данных.
 * Высокопроизводительные утилиты для работы со строками.
@@ -167,6 +166,59 @@ public class MetricScheduler implements ApplicationListener<ApplicationReadyEven
         // do run
     }
 }
+```
+
+**Конфигурация Jackson**
+
+```java
+package com.github.dgavrikov.examples.config;
+
+import com.fasterxml.jackson.annotation.JsonAutoDetect;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.PropertyAccessor;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.github.dgavrikov.core.encoding.OffsetDateTimeDeserializer;
+import io.github.dgavrikov.core.encoding.OffsetDateTimeSerializer;
+import org.springframework.context.annotation.Configuration;
+
+import java.time.OffsetDateTime;
+
+@Configuration
+public class JsonConfig {
+   public ObjectMapper objectMapper() {
+      var builder = JsonMapper.builder()
+              .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+              .configure(MapperFeature.DEFAULT_VIEW_INCLUSION, true)
+              .configure(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS, false)
+              .defaultPropertyInclusion(
+                      JsonInclude.Value.construct(JsonInclude.Include.NON_NULL, JsonInclude.Include.USE_DEFAULTS)
+              );
+
+      //Add time module
+      var timeModule = new JavaTimeModule()
+              .addSerializer(OffsetDateTime.class, new OffsetDateTimeSerializer())
+              .addDeserializer(OffsetDateTime.class, new OffsetDateTimeDeserializer());
+      builder.addModule(timeModule);
+
+      // Add sanitize
+      var sanitize = new SimpleModule()
+              .addSerializer(String.class, new NullCharSanitizingStringSerializer())
+              .addKeySerializer(String.class, new NullCharSanitizingStringSerializer.KeySerializer())
+              .addDeserializer(String.class, new NullCharSanitizingStringDeserializer());
+      builder.addModule(sanitize);
+
+      return builder
+              .visibility(PropertyAccessor.FIELD, JsonAutoDetect.Visibility.ANY)
+              .build();
+   }
+}
+
 ```
 
 ---
@@ -441,12 +493,10 @@ io:
 Предоставляет надежную, изолированную и высокопроизводительную реализацию паттерна **Transactional Inbox**, разработанную специально для высоконагруженных транзакционных, процессинговых и брокерских систем. Гарантирует надежный прием, дедупликацию и обработку входящих сообщений **At-Least-Once** на native-ограничениях СУБД без enterprise-оверхеда, тяжелых AOP-аспектов и Spring-магии.
 
 ### Ключевые особенности
-1. **Нативное секционирование PostgreSQL (Time-Series):** Полностью исключает раздувание индексов (Index Bloat) и деградацию производительности СУБД под непрерывной high-load нагрузкой на запись. Входящие события нарезаются в физически изолированные дневные таблицы (`PARTITION BY RANGE (created_at)`), благодаря чему очистка архивных логов выполняется мгновенно и абсолютно бесплатно для CPU и дискового I/O через команду `DROP TABLE`.
-2. **Zero-DB-Read и единый фасад приема:** Входящие данные валидируются до похода в базу и пишутся сразу в статусе `PROCESSING`. Единый фасад платформы `InboxPlatformCoordinator` обеспечивает мгновенную дедупликацию на уровне составного первичного ключа `(message_id, created_at)` без промежуточных чтений (выборок `SELECT`) СУБД на счастливом пути.
-3. **Изоляция «отравленных» сообщений (Poison Pills):** Жесткий контракт `validate()` на уровне плагинов совмещает десериализацию и проверку бизнес-схемы на самом входе в систему. Любой синтаксический или структурный мусор отсекается до записи в базу данных, защищая потоки рекавери от бесконечного цикла аварийного разбора.
-4. **Lock-Free Rate Limiting:** Высокопроизводительный троттлинг входящего трафика, изолированный по доменным группам плагинов. Реализован на базе атомарных часов (`AtomicLong`) и потокобезопасной парковки потоков (`LockSupport.parkNanos`). Эффективно масштабируется на миллионы виртуальных потоков, обрабатывающих бизнес-логику, без блокировки несущих операционных потоков (Carrier Threads) ОС.
-5. **Явное разделение пулов потоков (Explicit Thread Separation):** Раздельные пулы исполнителей (`TaskScheduler`) полностью изолируют low-latency критический путь выгребания in-memory буфера воркерами от тяжелых фоновых задач администрирования БД (динамическая нарезка партиций на дни вперед и снос старых таблиц).
-6. **Конвейерный Split-Batching апдейт:** Снижение сетевых round-trip до минимума. Статусы успешного выполнения доменной логики на виртуальных потоках и переходы по экспоненциальному бэкаффу для сбойных записей агрегируются и сбрасываются в СУБД одной транзакционной пачкой через эффективный запрос `WHERE message_id IN (:ids)`.
+1. **Bulkhead Pool Isolation:** Изолированные in-memory очереди, независимые циклы воркеров и раздельные контуры recovery-вычитки по именованным пулам (защита критичного трафика от «шумных соседей» с фолбэком в `DEFAULT`).
+2. **Explicit Thread Separation:** Раздельные пулы потоков для low-latency обработки in-memory буфера и фоновых задач СУБД.
+3. **Backpressure Guard:** Защита СУБД от перегрузки при заполнении очереди более чем на 50%.
+4. **Split-Batching Update & Zero DB Read:** Отказ от чтений на счастливом пути и пакетное обновление статусов через `WHERE message_id IN (:ids)`.
 
 ### Как подключить
 
@@ -464,27 +514,4 @@ io:
      - include:
          file: classpath:/db/changelog/core-inbox/db.changelog-inbox-1.0.yml
    ```
-4. Настройте параметры емкости буферов, глубины преаллокации партиций и лимиты воркеров в вашем `application.yml` (при необходимости):
-   ```yaml
-   io:
-     github:
-       dgavrikov:
-         core:
-           inbox:
-             # Внутренняя low-latency очередь для быстрой разгрузки транспортных потоков консьюмеров
-             in-memory-queue:
-               capacity: \${INBOX_IN_MEMORY_QUEUE_CAPACITY:10000}
-             # Настройки воркеров для разбора памяти виртуальными потоками
-             worker-props:
-               scan-memory-queue-interval-delay-ms: \${INBOX_WORKER_SCAN_INTERVAL_MS:25}
-               batch-size: \${INBOX_WORKER_BATCH_SIZE:50}
-             # Движок рекавери для распределенного Multi-Pod окружения (FOR UPDATE SKIP LOCKED)
-             recovery-props:
-               recovery-interval-delay-ms: \${INBOX_RECOVERY_INTERVAL_DELAY_MS:60000}
-               batch-size: \${INBOX_RECOVERY_BATCH_SIZE:100}
-               time-depth-sec: \${INBOX_RECOVERY_TIME_DEPTH_SEC:30}
-             # Очистка логов (автоматически рассчитывается под моментальный DROP старых партиций)
-             cleanup-props:
-               cron-expression: "\${INBOX_CLEANUP_CRON_EXPRESSION:0 0 0 * * *}"
-               depth-in-hour: \${INBOX_CLEANUP_DEPTH_IN_HOUR:72}
-   ```
+
