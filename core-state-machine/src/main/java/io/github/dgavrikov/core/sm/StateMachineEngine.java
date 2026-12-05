@@ -33,6 +33,34 @@ public class StateMachineEngine<ID, S extends SmState> {
     private final MeterRegistry meterRegistry;
     private final int maxStateRevisits;
 
+    /**
+     * Creates a new instance of the State Machine execution engine.
+     *
+     * <p><b>Execution & Lifecycle Contracts:</b>
+     * <ul>
+     *   <li><b>Run-to-Completion (RTC) & Loop Protection:</b> Executes steps continuously while
+     *       {@link ExecutionSignal#SUCCESS} or {@link ExecutionSignal#SKIP} is emitted.
+     *       If a single state is visited more than {@code maxStateRevisits} times within one cycle,
+     *       an {@link SmInvalidStateException} is thrown to prevent infinite loops.</li>
+     *   <li><b>Context Lifecycle:</b> {@link SmRuntimeContext} is created once per {@code execute()} call.
+     *       Step-scoped attributes ({@code signal}, {@code deferUntil}, {@code failReason}) are cleared
+     *       between continuous steps, whereas {@code metadata} persists across the entire RTC cycle
+     *       to allow data passing between handlers.</li>
+     *   <li><b>State Mutation Contract:</b> The engine relies on {@link SmStorageAdapter} to persist
+     *       state transitions and update the state reference inside {@link ContextData} in-place.</li>
+     *   <li><b>Transactions & Notifications:</b> The engine does not manage database transactions itself;
+     *       {@code eventHandler().handle()} or {@code storageAdapter} methods may be wrapped in
+     *       {@code @Transactional} by the caller. {@code notifyAfter} is invoked post-persistence
+     *       with the resulting {@link ExecutionSignal}, and any notification exceptions are caught
+     *       and logged without rolling back or crashing the completed transition.</li>
+     * </ul>
+     *
+     * @param notifyService    optional listener for pre/post step execution events; may be {@code null}
+     * @param traceMicrometer  observability wrapper for distributed tracing and spans
+     * @param meterRegistry    optional Micrometer registry for engine failure metrics; may be {@code null}
+     * @param maxStateRevisits maximum allowed visits to the same state per RTC cycle; values {@code null}
+     *                         or less than {@value #MAX_STATE_REVISITS_DEFAULT} fall back to the default ({@value #MAX_STATE_REVISITS_DEFAULT})
+     */
     public StateMachineEngine(SmNotifyService<ID, S, ? extends ContextData<ID, S>> notifyService,
                               TraceMicrometer traceMicrometer,
                               MeterRegistry meterRegistry,
@@ -132,13 +160,22 @@ public class StateMachineEngine<ID, S extends SmState> {
                                 }
                             }
 
-                            if (step.notifyAfter() && notifyService != null)
-                                ((SmNotifyService<ID, S, T>) notifyService).notifyAfter(
-                                        contextData,
+                            try {
+                                if (step.notifyAfter() && notifyService != null)
+                                    ((SmNotifyService<ID, S, T>) notifyService).notifyAfter(
+                                            contextData,
+                                            registry.workflowName(),
+                                            handlerName,
+                                            signal,
+                                            runtimeCtx.getMetadata());
+                            } catch (Exception e) {
+                                log.warn("Failed to send after-notification for workflow='{}', handler='{}', entityId='{}', signal='{}'",
                                         registry.workflowName(),
                                         handlerName,
+                                        contextData.getId(),
                                         signal,
-                                        runtimeCtx.getMetadata());
+                                        e);
+                            }
 
                             if (CONTINUOUS_SIGNALS.contains(signal))
                                 runtimeCtx.resetSignal();
