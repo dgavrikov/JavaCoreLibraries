@@ -7,6 +7,7 @@ import jakarta.persistence.*;
 import jakarta.persistence.criteria.*;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
 import org.hibernate.Hibernate;
@@ -27,6 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 @Component
 @RequiredArgsConstructor
+@Slf4j
 public class DbFactoryImpl implements DbFactory {
     private static final Set<Class<? extends Throwable>> LOCKING_EXCEPTIONS = Set.of(
             StaleObjectStateException.class,
@@ -486,13 +488,18 @@ public class DbFactoryImpl implements DbFactory {
                         var fieldValue = field.get(unproxied);
                         if(fieldValue != null && !Hibernate.isInitialized(fieldValue)) {
                             if(Collection.class.isAssignableFrom(field.getType())) {
-                                field.set(unproxied, Collections.emptyList());
+                                if (Set.class.isAssignableFrom(field.getType()))
+                                    field.set(unproxied, Collections.emptySet());
+                                else
+                                    field.set(unproxied, Collections.emptyList());
                             } else {
                                 field.set(unproxied, null);
                             }
                         }
-                    } catch (IllegalAccessException ignore) {
-
+                    } catch (IllegalAccessException e) {
+                        log.warn("IllegalAccessException error: {}", e.getLocalizedMessage(), e);
+                    } catch (Exception e) {
+                        log.warn("Unproxied error: {}", e.getLocalizedMessage(), e);
                     }
                 }
             }
