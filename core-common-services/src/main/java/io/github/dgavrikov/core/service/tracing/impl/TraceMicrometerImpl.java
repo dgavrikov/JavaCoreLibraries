@@ -2,7 +2,6 @@ package io.github.dgavrikov.core.service.tracing.impl;
 
 import io.github.dgavrikov.core.service.tracing.TraceMicrometer;
 import io.github.dgavrikov.core.service.tracing.TraceScope;
-import io.github.dgavrikov.core.utils.Constants;
 import io.github.dgavrikov.core.utils.TraceInfoParser;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
@@ -13,7 +12,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.slf4j.MDC;
 
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -23,7 +21,6 @@ import java.util.function.Function;
 public class TraceMicrometerImpl implements TraceMicrometer {
     private final ObservationRegistry observationRegistry;
     private final Tracer tracer;
-    private final io.micrometer.tracing.propagation.Propagator propagator;
 
     private static final io.micrometer.observation.transport.Propagator.Getter<TraceData> OBSERVATION_GETTER =
             TraceData::getTrace;
@@ -42,7 +39,7 @@ public class TraceMicrometerImpl implements TraceMicrometer {
         Observation observation = Observation.createNotStarted(name, observationRegistry);
         observation.start();
         Observation.Scope scope = observation.openScope();
-        return new TraceScope(observation, scope, getCurrentTraceInfo());
+        return new TraceScope(observation, scope, getTraceInfoW3C());
     }
 
     @Override
@@ -50,15 +47,13 @@ public class TraceMicrometerImpl implements TraceMicrometer {
     public TraceScope openScope(@NotNull String name, @Nullable String traceInfo) {
         Observation observation;
 
-        String w3cTraceParent = TraceInfoParser.traceParent(traceInfo);
+        String w3cTraceParent = TraceInfoParser.parseTraceParent(traceInfo);
 
         if (w3cTraceParent != null) {
             W3CTraceData traceData = new W3CTraceData(w3cTraceParent);
 
             ReceiverContext<TraceData> context = new ReceiverContext<>(OBSERVATION_GETTER, Kind.SERVER);
             context.setCarrier(traceData);
-
-            this.propagator.extract(traceData, TRACING_GETTER);
 
             observation = Observation.createNotStarted(name, () -> context, observationRegistry);
         } else {
@@ -69,7 +64,7 @@ public class TraceMicrometerImpl implements TraceMicrometer {
         observation.start();
         Observation.Scope scope = observation.openScope();
 
-        return new TraceScope(observation, scope, getCurrentTraceInfo());
+        return new TraceScope(observation, scope, getTraceInfoW3C());
     }
 
     @Override
@@ -82,6 +77,17 @@ public class TraceMicrometerImpl implements TraceMicrometer {
         var ctx = currentSpan.context();
         // формат: traceId:spanId:parentId
         return ctx.traceId() + ":" + ctx.spanId() + ":" + ctx.parentId();
+    }
+
+    @Override
+    @Nullable
+    public String getTraceInfoW3C() {
+        var currentSpan = tracer.currentSpan();
+        if(currentSpan == null)
+            return null;
+        var ctx = currentSpan.context();
+        String traceFlags = Boolean.TRUE.equals(ctx.sampled()) ? "01" : "00";
+        return "00-" + ctx.traceId() + "-" + ctx.spanId() + "-" + traceFlags;
     }
 
     @Override
@@ -153,59 +159,4 @@ public class TraceMicrometerImpl implements TraceMicrometer {
         }
     }
 
-    // =========================================================================
-    // LEGACY IMPLEMENTATION (BACKWARD COMPATIBILITY)
-    // =========================================================================
-
-    @Override
-    public Observation getObservation(String name) {
-        return Observation.createNotStarted(name, observationRegistry)
-                .parentObservation(observationRegistry.getCurrentObservation());
-    }
-
-    @Override
-    public Observation getObservation(String traceInfo, String name, Kind kind) {
-        String w3cTraceParent = TraceInfoParser.traceParent(traceInfo);
-        if (w3cTraceParent != null) {
-            W3CTraceData traceData = new W3CTraceData(w3cTraceParent);
-            return getObservation(traceData, name, kind);
-        }
-        return Observation.createNotStarted(name, observationRegistry);
-    }
-
-    @Override
-    public Observation getObservation(TraceData traceData, String name) {
-        return getObservation(traceData, name, Kind.SERVER);
-    }
-
-    @Override
-    public Observation getObservation(TraceData traceData, String name, Kind kind) {
-        ReceiverContext<TraceData> context = new ReceiverContext<>(OBSERVATION_GETTER, kind);
-        context.setCarrier(traceData);
-        propagator.extract(traceData, TRACING_GETTER);
-        return Observation.createNotStarted(name, () -> context, observationRegistry);
-    }
-
-    @Override
-    public Observation getRestartObservation(String name) {
-        var currentScope = observationRegistry.getCurrentObservationScope();
-        if (currentScope != null) {
-            currentScope.close();
-        }
-
-        MDC.remove(Constants.MDC_TRACE_ID);
-
-        return Observation.createNotStarted(name, observationRegistry)
-                .parentObservation(null);
-    }
-
-    @Override
-    public String getTraceInfo() {
-        return getCurrentTraceInfo();
-    }
-
-    @Override
-    public Tracer getTracer() {
-        return this.tracer;
-    }
 }

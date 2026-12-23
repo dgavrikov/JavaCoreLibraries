@@ -1,6 +1,7 @@
 package io.github.dgavrikov.core.utils;
 
 import lombok.experimental.UtilityClass;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -12,81 +13,119 @@ import org.jetbrains.annotations.Nullable;
  */
 @UtilityClass
 public class TraceInfoParser {
-    private static final String SPLIT_CHARACTER = ":";
+    private static final char COLON = ':';
+    private static final char HYPHEN = '-';
+    private static final int W3C_LENGTH = 55; // 2 (ver) + 1 + 32 (traceId) + 1 + 16 (spanId) + 1 + 2 (flags)
 
     /**
-     * Extracts tracing identifiers from an internal serialized context string and converts
-     * them into a standard compliant W3C {@code traceparent} header value.
+     * Parses and normalizes tracing context into a valid W3C {@code traceparent} string.
+     * Supports both native W3C format ({@code 00-traceId-spanId-flags}) and legacy colon-delimited
+     * formats ({@code traceId:spanId:parentId} or {@code traceId:spanId}).
      *
-     * <p>Supported input formats:
-     * <ul>
-     *   <li>{@code traceId:spanId:parentId} (3-component legacy format)</li>
-     *   <li>{@code traceId:spanId} (2-component compact format)</li>
-     * </ul>
-     * </p>
-     *
-     * <p>The extraction uses index-based substring operations to guarantee an O(1) execution
-     * time and minimal memory pressure on the JVM Garbage Collector.</p>
-     *
-     * @param traceInfo the raw internal tracing string containing delimited identifiers,
-     *                  may be {@code null} or empty.
-     * @return a valid W3C {@code traceparent} string (e.g., {@code "00-traceId-spanId-01"}),
-     *         or {@code null} if the input is null, empty, or structurally malformed.
+     * @param traceInfo raw serialized tracing context string, may be {@code null} or empty.
+     * @return valid W3C {@code traceparent} string, or {@code null} if input is null, empty, or malformed.
      */
     @Nullable
-    public static String traceParent(@Nullable String traceInfo) {
+    public static String parseTraceParent(@Nullable String traceInfo) {
         if (traceInfo == null || traceInfo.isEmpty()) {
             return null;
         }
 
-        // Locate the first delimiter (end of traceId)
-        int firstColon = traceInfo.indexOf(SPLIT_CHARACTER);
-        if (firstColon <= 0) return null;
-
-        // Locate the second delimiter (end of spanId)
-        int secondColon = traceInfo.indexOf(SPLIT_CHARACTER, firstColon + 1);
-
-        String traceId;
-        String spanId;
-
-        if (secondColon > 0) {
-            // Case A: 3 components present (traceId:spanId:parentId)
-            traceId = traceInfo.substring(0, firstColon);
-            spanId = traceInfo.substring(firstColon + 1, secondColon);
-        } else {
-            // Case B: 2 components present (traceId:spanId)
-            traceId = traceInfo.substring(0, firstColon);
-            spanId = traceInfo.substring(firstColon + 1);
+        // 1. Fast-path: нативный W3C traceparent (00-<32 hex>-<16 hex>-<2 hex>) — zero-allocation
+        if (isValidW3C(traceInfo)) {
+            return traceInfo;
         }
 
-        if (spanId.isEmpty()) {
+        // 2. Fallback: legacy формат traceId:spanId[:parentId]
+        return convertLegacyToW3C(traceInfo);
+    }
+
+    /**
+     * Checks if the string is a structurally valid W3C {@code traceparent} header (version 00).
+     */
+    public static boolean isValidW3C(@Nullable String value) {
+        if (value == null || value.length() != W3C_LENGTH) {
+            return false;
+        }
+        if (value.charAt(0) != '0' || value.charAt(1) != '0'
+                || value.charAt(2) != HYPHEN
+                || value.charAt(35) != HYPHEN
+                || value.charAt(52) != HYPHEN) {
+            return false;
+        }
+        // trace-flags (позиции 53..54) — два lower-case hex символа
+        if (isNotLowerHex(value.charAt(53)) || isNotLowerHex(value.charAt(54))) {
+            return false;
+        }
+        // trace-id (3..35) и parent-id (36..52) должны быть lower-case hex и не состоять из одних нулей
+        return isNonZeroLowerHex(value, 3, 35) && isNonZeroLowerHex(value, 36, 52);
+    }
+
+    @Nullable
+    private static String convertLegacyToW3C(@NotNull String traceInfo) {
+        int firstColon = traceInfo.indexOf(COLON);
+        if (firstColon != 32 && firstColon != 16) {
             return null;
+        }
+
+        int secondColon = traceInfo.indexOf(COLON, firstColon + 1);
+        int spanEnd = (secondColon > 0) ? secondColon : traceInfo.length();
+
+        if (spanEnd - (firstColon + 1) != 16) {
+            return null;
+        }
+        if (!isNonZeroLowerHex(traceInfo, 0, firstColon)
+                || !isNonZeroLowerHex(traceInfo, firstColon + 1, spanEnd)) {
+            return null;
+        }
+
+        String traceId = traceInfo.substring(0, firstColon);
+        String spanId = traceInfo.substring(firstColon + 1, spanEnd);
+
+        // Если прилетел 64-bit traceId (16 hex), добиваем нулями слева до 128-bit по стандарту W3C
+        if (firstColon == 16) {
+            traceId = "0000000000000000" + traceId;
         }
 
         return "00-" + traceId + "-" + spanId + "-01";
     }
 
-    /**
-     * Performs an O(1), zero-allocation structural validation check on the serialized tracing string.
-     *
-     * @param traceInfo the raw internal tracing string to validate, may be {@code null} or empty.
-     * @return {@code true} if the string contains non-empty {@code traceId} and {@code spanId} segments;
-     *         {@code false} otherwise.
-     */
-    public static boolean isValid(@Nullable String traceInfo) {
-        if (traceInfo == null || traceInfo.isEmpty()) {
-            return false;
+    private static boolean isNonZeroLowerHex(String s, int start, int end) {
+        boolean allZeros = true;
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (isNotLowerHex(c)) {
+                return false;
+            }
+            if (c != '0') {
+                allZeros = false;
+            }
         }
-
-        int firstColon = traceInfo.indexOf(SPLIT_CHARACTER);
-        if (firstColon <= 0) {
-            return false;
-        }
-
-        int secondColon = traceInfo.indexOf(SPLIT_CHARACTER, firstColon + 1);
-        int spanEnd = (secondColon > 0) ? secondColon : traceInfo.length();
-
-        return spanEnd - (firstColon + 1) > 0;
+        return !allZeros;
     }
 
+    private static boolean isNotLowerHex(char c) {
+        return (c < '0' || c > '9') && (c < 'a' || c > 'f');
+    }
+
+    // =========================================================================
+    // LEGACY API
+    // =========================================================================
+
+    /**
+     * @deprecated Use {@link #parseTraceParent(String)} instead.
+     */
+    @Deprecated(since = "3.5.12", forRemoval = true)
+    @Nullable
+    public static String traceParent(@Nullable String traceInfo) {
+        return parseTraceParent(traceInfo);
+    }
+
+    /**
+     * @deprecated Use {@link #isValidW3C(String)} or {@link #parseTraceParent(String)} instead.
+     */
+    @Deprecated(since = "3.5.12", forRemoval = true)
+    public static boolean isValid(@Nullable String traceInfo) {
+        return parseTraceParent(traceInfo) != null;
+    }
 }

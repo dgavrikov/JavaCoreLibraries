@@ -48,14 +48,14 @@ public class MaskingLog {
         if (logger == null || !logger.isInfoEnabled())
             return;
 
-        innerLog(logger.atInfo(), message);
+        writeLog(logger.atInfo(), message);
     }
 
     public void info(Logger logger, Object object, String message) {
         if (logger == null || !logger.isInfoEnabled())
             return;
 
-        innerLog(logger.atInfo(), object, message);
+        writeLog(logger.atInfo(), object, message);
 
     }
 
@@ -63,105 +63,105 @@ public class MaskingLog {
         if (logger == null || !logger.isInfoEnabled())
             return;
 
-        innerLog(logger.atInfo(), markers, object, message);
+        writeLog(logger.atInfo(), markers, object, message);
     }
 
     public void debug(Logger logger, String message) {
         if (logger == null || !logger.isDebugEnabled())
             return;
 
-        innerLog(logger.atDebug(), message);
+        writeLog(logger.atDebug(), message);
     }
 
     public void debug(Logger logger, Object object, String message) {
         if (logger == null || !logger.isDebugEnabled())
             return;
 
-        innerLog(logger.atDebug(), object, message);
+        writeLog(logger.atDebug(), object, message);
     }
 
     public void debug(Logger logger, List<Marker> markers, Object object, String message) {
         if (logger == null || !logger.isDebugEnabled())
             return;
 
-        innerLog(logger.atDebug(), markers, object, message);
+        writeLog(logger.atDebug(), markers, object, message);
     }
 
     public void trace(Logger logger, String message) {
         if (logger == null || !logger.isTraceEnabled())
             return;
 
-        innerLog(logger.atTrace(), message);
+        writeLog(logger.atTrace(), message);
     }
 
     public void trace(Logger logger, Object object, String message) {
         if (logger == null || !logger.isTraceEnabled())
             return;
 
-        innerLog(logger.atTrace(), object, message);
+        writeLog(logger.atTrace(), object, message);
     }
 
     public void trace(Logger logger, List<Marker> markers, Object object, String message) {
         if (logger == null || !logger.isTraceEnabled())
             return;
 
-        innerLog(logger.atTrace(), markers, object, message);
+        writeLog(logger.atTrace(), markers, object, message);
     }
 
     public void warn(Logger logger, String message) {
         if (logger == null || !logger.isWarnEnabled())
             return;
 
-        innerLog(logger.atWarn(), message);
+        writeLog(logger.atWarn(), message);
     }
 
     public void warn(Logger logger, Object object, String message) {
         if (logger == null || !logger.isWarnEnabled())
             return;
 
-        innerLog(logger.atWarn(), object, message);
+        writeLog(logger.atWarn(), object, message);
     }
 
     public void warn(Logger logger, List<Marker> markers, Object object, String message) {
         if (logger == null || !logger.isWarnEnabled())
             return;
 
-        innerLog(logger.atWarn(), markers, object, message);
+        writeLog(logger.atWarn(), markers, object, message);
     }
 
     public void warn(Logger logger, Throwable throwable, String message) {
         if (logger == null || !logger.isWarnEnabled())
             return;
 
-        innerLog(logger.atWarn(), message, throwable);
+        writeLog(logger.atWarn(), message, throwable);
     }
 
     public void error(Logger logger, String message) {
         if (logger == null || !logger.isErrorEnabled())
             return;
 
-        innerLog(logger.atError(), message);
+        writeLog(logger.atError(), message);
     }
 
     public void error(Logger logger, Object object, String message) {
         if (logger == null || !logger.isErrorEnabled())
             return;
 
-        innerLog(logger.atError(), object, message);
+        writeLog(logger.atError(), object, message);
     }
 
     public void error(Logger logger, List<Marker> markers, Object object, String message) {
         if (logger == null || !logger.isErrorEnabled())
             return;
 
-        innerLog(logger.atError(), markers, object, message);
+        writeLog(logger.atError(), markers, object, message);
     }
 
     public void error(Logger logger, Throwable throwable, String message) {
         if (logger == null || !logger.isErrorEnabled())
             return;
 
-        innerLog(logger.atError(), message, throwable);
+        writeLog(logger.atError(), message, throwable);
     }
 
     public void error(Logger logger, Throwable throwable, Object object, String message) {
@@ -270,19 +270,19 @@ public class MaskingLog {
         return (first == '{' && last == '}') || (first == '[' && last == ']');
     }
 
-    private static void innerLog(@NotNull LoggingEventBuilder builder, String message) {
+    public static void writeLog(@NotNull LoggingEventBuilder builder, String message) {
         builder.addMarker(MaskingMarker.MASKING_JSON_MARKER)
                 .addMarker(MaskingMarker.MASKING_MARKER)
                 .log(message);
     }
 
-    private static void innerLog(@NotNull LoggingEventBuilder builder, String message, Throwable throwable) {
+    public static void writeLog(@NotNull LoggingEventBuilder builder, String message, Throwable throwable) {
         builder.addMarker(MaskingMarker.MASKING_MARKER)
                 .addMarker(MaskingMarker.MASKING_JSON_MARKER)
                 .log(createErrorMessage(throwable, message), throwable);
     }
 
-    private static void innerLog(@NotNull LoggingEventBuilder builder, Object object, String message) {
+    public static void writeLog(@NotNull LoggingEventBuilder builder, Object object, String message) {
         builder.addMarker(MaskingMarker.MASKING_OBJECT_MARKER)
                 .addMarker(MaskingMarker.MASKING_JSON_MARKER)
                 .addMarker(MaskingMarker.MASKING_MARKER)
@@ -294,7 +294,7 @@ public class MaskingLog {
                 );
     }
 
-    private static void innerLog(@NotNull LoggingEventBuilder builder, Iterable<Marker> markers, Object object, String message) {
+    public static void writeLog(@NotNull LoggingEventBuilder builder, Iterable<Marker> markers, Object object, String message) {
         if (markers != null) {
             for (var m : markers) {
                 builder = builder.addMarker(m);

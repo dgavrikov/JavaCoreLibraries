@@ -1,9 +1,5 @@
 package io.github.dgavrikov.core.service.tracing;
 
-import io.github.dgavrikov.core.service.tracing.impl.TraceData;
-import io.micrometer.observation.Observation;
-import io.micrometer.observation.transport.Kind;
-import io.micrometer.tracing.Tracer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -43,10 +39,20 @@ public interface TraceMicrometer {
      * Extracts the active distributed tracing context identifiers from the current span.
      *
      * @return the serialized tracing state string for persistence or outbound IPC transport,
-     *         or {@code null} if no active tracing context is present in the current thread.
+     * or {@code null} if no active tracing context is present in the current thread.
      */
+    @Deprecated(since = "3.5.12", forRemoval = true)
     @Nullable
     String getCurrentTraceInfo();
+
+    /**
+     * Extracts the active distributed tracing context in W3C Trace Context format:
+     * {@code 00-{trace_id}-{current_span_id}-{trace_flags}}.
+     *
+     * @return formatted {@code traceparent} string, or {@code null} if no active tracing context exists.
+     */
+    @Nullable
+    String getTraceInfoW3C();
 
     /**
      * Executes a synchronous side-effect action within a newly created tracing scope.
@@ -115,50 +121,4 @@ public interface TraceMicrometer {
             @NotNull Function<TraceScope, R> action,
             @Nullable Function<Throwable, R> onError
     );
-
-    // =========================================================================
-    // LEGACY API (BACKWARD COMPATIBILITY FOR OLD PROJECTS)
-    // =========================================================================
-
-    /**
-     * @deprecated Legacy method for raw observation creation. Prefer {@link #openScope(String)}.
-     */
-    @Deprecated(since = "use openScope")
-    Observation getObservation(String name);
-
-    /**
-     * @deprecated Legacy method for raw observation creation with state extraction. Prefer {@link #openScope(String, String)}.
-     */
-    @Deprecated(since = "use openScope")
-    Observation getObservation(String traceInfo, String name, Kind kind);
-
-    /**
-     * @deprecated Legacy method for raw observation creation with custom transport kind.
-     */
-    @Deprecated(since = "use openScope")
-    Observation getObservation(TraceData traceData, String name);
-
-    /**
-     * @deprecated Legacy method for raw observation creation with custom transport kind and data.
-     */
-    @Deprecated(since = "use openScope")
-    Observation getObservation(TraceData traceData, String name, Kind kind);
-
-    /**
-     * @deprecated Legacy method to forcibly restart the current thread scope boundary.
-     */
-    @Deprecated(since = "use openScope")
-    Observation getRestartObservation(String name);
-
-    /**
-     * @deprecated Legacy method for trace string serialization. Prefer {@link #getCurrentTraceInfo()}.
-     */
-    @Deprecated(since = "use getCurrentTraceInfo")
-    String getTraceInfo();
-
-    /**
-     * @deprecated Legacy method providing direct low-level tracer access.
-     */
-    @Deprecated(since = "infrastructure leakage")
-    Tracer getTracer();
 }
