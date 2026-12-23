@@ -15,7 +15,7 @@ spring:
         nodes: ${REDIS_SENTINEL_NODES:}
         master: ${REDIS_SENTINEL_MASTER:mymaster}
         username: ${REDIS_SENTINEL_USERNAME:}
-        password: $(REDIS_SENTINEL_PASSWORD:}
+        password: ${REDIS_SENTINEL_PASSWORD:}
       lettuce:
         pool:
           max-active: ${REDIS_LETTUCE_POOL_MAX_ACTIVE:8}
