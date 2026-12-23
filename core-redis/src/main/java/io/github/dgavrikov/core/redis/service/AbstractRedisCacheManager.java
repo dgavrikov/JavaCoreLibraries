@@ -25,7 +25,7 @@ import java.util.function.Supplier;
  *
  * @param <E> the enum type defining logical cache categories.
  */
-public abstract class AbstractCacheManager<E extends Enum<E>> implements CacheManager<E> {
+public abstract class AbstractRedisCacheManager<E extends Enum<E>> implements CacheManager<E> {
     private static final long DEFAULT_TTL_SECONDS = 60L;
 
     private final Logger log;
@@ -42,10 +42,10 @@ public abstract class AbstractCacheManager<E extends Enum<E>> implements CacheMa
      * @param timeToLiveProperties mapping of cache categories to their TTL values in seconds.
      * @param redisObjectMapper    the Jackson {@link ObjectMapper} used to convert deserialized structures into target types.
      */
-    protected AbstractCacheManager(@NotNull Logger log,
-                                   @NotNull RedisTemplate<String, Object> redisTemplate,
-                                   @NotNull Map<E, Long> timeToLiveProperties,
-                                   @NotNull ObjectMapper redisObjectMapper) {
+    protected AbstractRedisCacheManager(@NotNull Logger log,
+                                        @NotNull RedisTemplate<String, Object> redisTemplate,
+                                        @NotNull Map<E, Long> timeToLiveProperties,
+                                        @NotNull ObjectMapper redisObjectMapper) {
         this.log = log;
         this.redisTemplate = redisTemplate;
         this.timeToLiveProperties = timeToLiveProperties;
