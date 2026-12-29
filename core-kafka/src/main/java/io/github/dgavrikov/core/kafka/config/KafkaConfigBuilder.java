@@ -22,8 +22,27 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 
+/**
+ * Factory utility for constructing Micrometer-instrumented {@link KafkaTemplate} and
+ * {@link ConcurrentKafkaListenerContainerFactory} instances from {@link KafkaProperties}.
+ *
+ * <p>Standardizes SSL/TLS setup, manual offset acknowledgment ({@link ContainerProperties.AckMode#MANUAL_IMMEDIATE}),
+ * fixed-backoff error handling, and platform or Java 21 virtual thread listener executors.</p>
+ */
 @UtilityClass
 public class KafkaConfigBuilder {
+
+    /**
+     * Builds a Micrometer-monitored {@link KafkaTemplate} configured with producer and SSL settings.
+     *
+     * @param <K>             the type of the message partition key.
+     * @param <V>             the type of the message payload.
+     * @param kafkaProperties the root Kafka configuration properties.
+     * @param meterRegistry   the Micrometer {@link MeterRegistry} for producer metrics registration.
+     * @param keySerializer   the Kafka key serializer class.
+     * @param valueSerializer the Kafka value serializer class.
+     * @return a configured {@link KafkaTemplate} instance.
+     */
     public static <K, V> KafkaTemplate<K, V> buildKafkaTemplate(
             KafkaProperties kafkaProperties,
             MeterRegistry meterRegistry,
@@ -39,6 +58,22 @@ public class KafkaConfigBuilder {
         return new KafkaTemplate<>(factory);
     }
 
+    /**
+     * Builds a Micrometer-monitored {@link ConcurrentKafkaListenerContainerFactory} for a specific named consumer section.
+     *
+     * <p>Configures manual immediate offset commits when auto-commit is disabled, attaches a fixed-backoff
+     * {@link DefaultErrorHandler}, and selects either Java 21 virtual threads or a bounded platform thread pool.</p>
+     *
+     * @param <K>               the type of the message partition key.
+     * @param <V>               the type of the message payload.
+     * @param kafkaProperties   the root Kafka configuration properties.
+     * @param meterRegistry     the Micrometer {@link MeterRegistry} for consumer metrics registration.
+     * @param section           the key identifying the target consumer configuration inside {@link KafkaProperties#getConsumers()}.
+     * @param codeSystem        the system tag value attached to Micrometer container metrics under {@code code_system}.
+     * @param keyDeserializer   the Kafka key deserializer class.
+     * @param valueDeserializer the Kafka value deserializer class.
+     * @return a configured {@link ConcurrentKafkaListenerContainerFactory} instance.
+     */
     public static <K, V> ConcurrentKafkaListenerContainerFactory<K, V> buildKafkaListenerContainerFactory(
             KafkaProperties kafkaProperties,
             MeterRegistry meterRegistry,
